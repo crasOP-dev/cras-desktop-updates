@@ -1623,6 +1623,87 @@ class CentralSyncAuthenticationTests(unittest.TestCase):
         self.assertEqual(status, 429)
         self.assertIn("aguarde cinco minutos", response["error"].lower())
 
+    def test_only_adm_dev_can_change_a_password_after_current_password_proof(self):
+        admin_id = main.SYSTEM_ADMIN_USER_ID
+        admin_credential = {
+            "salt": base64.b64encode(b"admin-salt-12345").decode("ascii"),
+            "hash": "d" * 64,
+        }
+        self.store.save_local_snapshot(
+            {
+                "appointments": [],
+                "paaRecords": [],
+                "settings": {
+                    "cras-ouro-preto-usuarios-v1": [
+                        {"id": admin_id, "name": "adm.dev", "role": "admin"},
+                        {"id": self.user_id, "name": "Técnica", "role": "assistant"},
+                    ]
+                },
+            },
+            self.store.get_revision(),
+        )
+        self.store.register_user_credential(admin_id, admin_credential, "adm.dev", "admin")
+        new_credential = {
+            "salt": base64.b64encode(b"new-salt-1234567").decode("ascii"),
+            "hash": "e" * 64,
+        }
+        challenge = self.store.create_user_auth_challenge(admin_id)
+        proof = user_authentication_proof(
+            admin_credential["hash"], admin_id, challenge["challengeId"], challenge["nonce"]
+        )
+
+        self.assertTrue(self.store.change_user_credential(
+            admin_id,
+            self.user_id,
+            challenge["challengeId"],
+            proof,
+            new_credential,
+        ))
+        self.assertEqual(self.store.get_user_credential(self.user_id), new_credential["hash"])
+        with self.assertRaisesRegex(PermissionError, "adm.dev"):
+            self.store.change_user_credential(
+                self.user_id, self.user_id, "unused", "0" * 64, new_credential
+            )
+
+    def test_password_change_endpoint_rejects_an_invalid_admin_proof(self):
+        admin_id = main.SYSTEM_ADMIN_USER_ID
+        admin_credential = {
+            "salt": base64.b64encode(b"admin-salt-12345").decode("ascii"),
+            "hash": "d" * 64,
+        }
+        self.store.save_local_snapshot(
+            {
+                "appointments": [],
+                "paaRecords": [],
+                "settings": {
+                    "cras-ouro-preto-usuarios-v1": [
+                        {"id": admin_id, "name": "adm.dev", "role": "admin"},
+                        {"id": self.user_id, "name": "Técnica", "role": "assistant"},
+                    ]
+                },
+            },
+            self.store.get_revision(),
+        )
+        self.store.register_user_credential(admin_id, admin_credential, "adm.dev", "admin")
+        challenge = self.store.create_user_auth_challenge(admin_id)
+        status, response = self.authentication_request(
+            "/api/user/change-password",
+            {
+                "actorId": admin_id,
+                "targetId": self.user_id,
+                "challengeId": challenge["challengeId"],
+                "proof": "0" * 64,
+                "credential": {
+                    "salt": base64.b64encode(b"new-salt-1234567").decode("ascii"),
+                    "hash": "e" * 64,
+                },
+            },
+        )
+
+        self.assertEqual(status, 401)
+        self.assertIn("senha atual", response["error"].lower())
+        self.assertEqual(self.store.get_user_credential(self.user_id), self.credential["hash"])
+
     @patch("main.HAVE_ZEROCONF", True)
     @patch("main.lan_addresses", return_value=["192.168.1.25"])
     @patch("main.Zeroconf")

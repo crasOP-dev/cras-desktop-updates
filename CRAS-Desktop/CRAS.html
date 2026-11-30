@@ -222,6 +222,15 @@
                                 <span class="toggle-track"></span>
                             </label>
                         </div>
+                        <div class="accessibility-option" id="profile-inactivity-setting" hidden>
+                            <label for="profile-inactivity-years">Alerta de inatividade</label>
+                            <div class="profile-settings-control">
+                                <input class="text-input" id="profile-inactivity-years" type="number" min="3"
+                                    max="5" step="1" value="5" inputmode="numeric">
+                                <span>anos sem atendimento (3 a 5)</span>
+                                <button class="button-secondary" id="profile-inactivity-save" type="button">Salvar</button>
+                            </div>
+                        </div>
                         <p class="hint" id="principal-backup-hint" hidden>
                             O backup compactado fica em %LOCALAPPDATA%\CRAS-Desktop\backups. São mantidas as últimas 30 cópias.
                         </p>
@@ -343,7 +352,7 @@
                             <div class="settings-section-card">
                                 <div class="settings-card-header">
                                     <span class="settings-card-title">🔄 Atualizações</span>
-                                    <span id="current-app-version-badge" style="font-size: 12px; font-weight: 600; color: var(--muted);">v2.1.0</span>
+                                    <span id="current-app-version-badge" style="font-size: 12px; font-weight: 600; color: var(--muted);">v2.1.1</span>
                                 </div>
                                 <button class="button-secondary" id="check-updates-btn" type="button" style="width: 100%;">
                                     🔍 Verificar Atualizações
@@ -418,6 +427,10 @@
                     aria-controls="queues-panel" hidden>Filas de atendimento</button>
                 <button class="main-tab" id="attendance-tab" type="button" role="tab" aria-selected="true"
                     aria-controls="attendance-panel">Atendimentos</button>
+                <button class="main-tab" id="profiles-tab" type="button" role="tab" aria-selected="false"
+                    aria-controls="profiles-panel">Perfis familiares</button>
+                <button class="main-tab" id="pending-profiles-tab" type="button" role="tab" aria-selected="false"
+                    aria-controls="pending-profiles-panel" hidden>Pendências de inatividade</button>
                 <button class="main-tab" id="paa-tab" type="button" role="tab" aria-selected="false"
                     aria-controls="paa-panel" hidden>PAA</button>
             </div>
@@ -498,6 +511,13 @@
                                 <div class="history-suggestions" id="cpf-history-suggestions" role="listbox"
                                     aria-label="Sugestão de dados pelo CPF" hidden></div>
                                 <p class="hint">Digite os 11 números; a pontuação é preenchida automaticamente.</p>
+                            </div>
+                            <div class="field">
+                                <label class="field-label" for="appointment-profile-id">Perfil familiar</label>
+                                <select class="select-input" id="appointment-profile-id">
+                                    <option value="">Sem perfil vinculado</option>
+                                </select>
+                                <p class="hint">Históricos antigos só recebem um perfil quando associados pela equipe.</p>
                             </div>
                             <div class="field field-phone field-personal-autocomplete">
                                 <label class="field-label" for="telefone">Telefone</label>
@@ -867,6 +887,161 @@
                 </nav>
             </section>
         </section>
+<section class="tab-panel profiles-page" id="profiles-panel" role="tabpanel" aria-labelledby="profiles-tab" hidden>
+            <header class="profile-page-hero">
+                <div class="profile-hero-art" aria-hidden="true">
+                    <svg viewBox="0 0 64 64" fill="none">
+                        <circle cx="32" cy="32" r="30" fill="currentColor" opacity=".12" />
+                        <circle cx="32" cy="22" r="8" stroke="currentColor" stroke-width="3" />
+                        <path d="M16 49c1.8-8 7.3-12 16-12s14.2 4 16 12" stroke="currentColor" stroke-width="3"
+                            stroke-linecap="round" />
+                        <circle cx="14" cy="29" r="5" stroke="currentColor" stroke-width="2.5" />
+                        <path d="M6 48c.8-5.8 3.5-9 8-9 2 0 3.7.6 5 1.8M50 40c1.3-1.2 3-1.8 5-1.8 4.5 0 7.2 3.2 8 9"
+                            stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
+                    </svg>
+                </div>
+                <div class="profile-hero-copy">
+                    <p class="profile-hero-kicker"><span></span> Consulta e gestão</p>
+                    <h1>Perfis familiares</h1>
+                    <p>Reúna pessoas, responsáveis e atendimentos em um só lugar. Encontre um perfil pelo número, nome ou CPF.</p>
+                    <div class="profile-hero-tip">
+                        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                            <circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.6" />
+                            <path d="M10 9v5m0-8h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                        </svg>
+                        O número identifica a família; históricos antigos podem ser vinculados manualmente.
+                    </div>
+                </div>
+                <div class="profile-hero-total">
+                    <span>Perfis ativos</span>
+                    <strong id="profile-total-count">0</strong>
+                    <small>numerados em sequência</small>
+                </div>
+            </header>
+
+            <section class="profile-summary-grid" aria-label="Resumo dos perfis">
+                <article class="profile-summary-card profile-summary-people">
+                    <span class="profile-summary-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none"><circle cx="9" cy="8" r="3" stroke="currentColor" stroke-width="1.8" />
+                            <path d="M3.5 19c.5-3.5 2.3-5.2 5.5-5.2s5 1.7 5.5 5.2M16 5.5a3 3 0 0 1 0 5.8m1 2.5c2.2.5 3.4 2.2 3.6 5.2"
+                                stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+                    </span>
+                    <span><strong id="profile-members-count">0</strong><small>integrantes ativos</small></span>
+                </article>
+                <article class="profile-summary-card profile-summary-history">
+                    <span class="profile-summary-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none"><path d="M4 5.5h16v13H4zM8 9h8M8 12h8M8 15h5"
+                            stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </span>
+                    <span><strong id="profile-timeline-count">0</strong><small>atendimentos no histórico</small></span>
+                </article>
+                <article class="profile-summary-card profile-summary-ghosts">
+                    <span class="profile-summary-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none"><path d="M12 3.5a7 7 0 0 0-7 7v9l3.5-2 3.5 2 3.5-2 3.5 2v-9a7 7 0 0 0-7-7Z"
+                            stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /><path d="M9 10h.01M15 10h.01"
+                            stroke="currentColor" stroke-width="2.4" stroke-linecap="round" /></svg>
+                    </span>
+                    <span><strong id="profile-ghost-count">0</strong><small>registros sem perfil ativo</small></span>
+                </article>
+            </section>
+
+            <section class="panel profile-create-card" aria-labelledby="profile-create-title">
+                <div class="profile-section-heading">
+                    <span class="profile-step-number" aria-hidden="true">01</span>
+                    <div>
+                        <h2 id="profile-create-title">Criar perfil familiar</h2>
+                        <p>Comece pelo responsável. Os demais integrantes podem ser adicionados depois.</p>
+                    </div>
+                </div>
+                <form id="profile-create-form" class="profile-create-form" novalidate>
+                    <div class="field">
+                        <label class="field-label" for="profile-new-name">Nome do primeiro integrante</label>
+                        <input class="text-input" id="profile-new-name" type="text" maxlength="160" autocomplete="name"
+                            required placeholder="Ex.: Maria da Silva">
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="profile-new-cpf">CPF <span class="optional-label">opcional</span></label>
+                        <input class="text-input" id="profile-new-cpf" type="text" inputmode="numeric" maxlength="14"
+                            placeholder="000.000.000-00">
+                    </div>
+                    <div class="profile-create-submit">
+                        <button class="button-primary" type="submit">
+                            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 4v12M4 10h12"
+                                stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
+                            Criar perfil
+                        </button>
+                        <p class="form-status" id="profile-create-status" role="status" aria-live="polite"></p>
+                    </div>
+                </form>
+            </section>
+
+            <section class="panel profile-list-panel" aria-labelledby="profile-list-title">
+                <div class="profile-list-heading">
+                    <div>
+                        <p class="eyebrow">Diretório</p>
+                        <h2 id="profile-list-title">Famílias cadastradas</h2>
+                        <p>Abra um perfil para ver integrantes e a linha do tempo.</p>
+                    </div>
+                    <button class="button-secondary profile-undo-button" id="profile-undo" type="button" disabled>
+                        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7.5 6 4 9.5 7.5 13M4.5 9.5H12a4 4 0 0 1 0 8h-1"
+                            stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                        Desfazer alteração
+                    </button>
+                </div>
+                <label class="profile-search-field" for="profile-search">
+                    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.8"
+                        stroke="currentColor" stroke-width="1.7" /><path d="m13.2 13.2 4 4"
+                        stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+                    <span class="visually-hidden">Pesquisar por ID, integrante, CPF ou responsável</span>
+                    <input id="profile-search" type="search" autocomplete="off" placeholder="Pesquisar por número, nome ou CPF">
+                </label>
+                <div class="profile-grid" id="profile-list" aria-live="polite"></div>
+                <p class="empty-state profile-empty-state" id="profile-empty-state" hidden>Ainda não há perfis. Use o formulário acima para criar o primeiro.</p>
+            </section>
+
+            <section class="panel profile-ghost-section" aria-labelledby="ghost-profile-title">
+                <div class="profile-list-heading">
+                    <div>
+                        <p class="eyebrow">Histórico preservado</p>
+                        <h2 id="ghost-profile-title">Registros sem perfil ativo</h2>
+                        <p>Essas pessoas não pertencem a uma família ativa; os atendimentos antigos permanecem disponíveis.</p>
+                    </div>
+                    <span class="profile-ghost-count"><strong id="profile-ghost-section-count">0</strong> registros</span>
+                </div>
+                <div class="profile-grid" id="ghost-profile-list"></div>
+            </section>
+        </section>
+        <section class="tab-panel pending-page" id="pending-profiles-panel" role="tabpanel"
+            aria-labelledby="pending-profiles-tab" hidden>
+            <header class="pending-page-hero">
+                <span class="pending-hero-icon" aria-hidden="true">
+                    <svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="21" stroke="currentColor" stroke-width="2.5" />
+                        <path d="M24 12v13l9 5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                </span>
+                <div class="pending-hero-copy">
+                    <p class="profile-hero-kicker"><span></span> Acompanhamento da equipe</p>
+                    <h1>Revisão de inatividade</h1>
+                    <p id="pending-profiles-notice"></p>
+                </div>
+                <div class="pending-hero-actions">
+                    <div class="pending-count-block"><strong id="pending-profile-count">0</strong><span>para revisar</span></div>
+                    <button class="button-secondary" id="pending-profile-undo" type="button" disabled>
+                        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7.5 6 4 9.5 7.5 13M4.5 9.5H12a4 4 0 0 1 0 8h-1"
+                            stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                        Desfazer exclusão
+                    </button>
+                </div>
+            </header>
+            <div class="profile-grid pending-profile-grid" id="pending-profiles-list" aria-live="polite"></div>
+            <div class="pending-empty-state" id="pending-profiles-empty" hidden>
+                <span class="pending-empty-icon" aria-hidden="true">
+                    <svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="20" stroke="currentColor" stroke-width="2" />
+                        <path d="m15 24 6 6 12-13" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                </span>
+                <h2>Tudo em dia!</h2>
+                <p>Nenhum perfil precisa de revisão agora. A lista é atualizada conforme o prazo configurado.</p>
+            </div>
+        </section>
         <section class="tab-panel" id="paa-panel" role="tabpanel" aria-labelledby="paa-tab" hidden>
             <section class="section-heading">
                 <div>
@@ -1054,6 +1229,24 @@
                     </div>
                     <p class="form-status" id="mobile-access-admin-status" role="status" aria-live="polite"></p>
                 </section>
+                <section class="panel mobile-admin-settings" id="admin-password-settings" hidden>
+                    <h3>Alteração de senha de usuário</h3>
+                    <p class="hint">Disponível somente para adm.dev. A senha atual do administrador será validada pelo servidor central antes da alteração.</p>
+                    <label class="field-label" for="admin-password-target">Usuário</label>
+                    <select class="select-input" id="admin-password-target"></select>
+                    <label class="field-label" for="admin-password-current">Senha atual de adm.dev</label>
+                    <input class="text-input" id="admin-password-current" type="password" autocomplete="current-password">
+                    <label class="field-label" for="admin-password-new">Nova senha</label>
+                    <input class="text-input" id="admin-password-new" type="password" minlength="8" maxlength="128"
+                        autocomplete="new-password">
+                    <label class="field-label" for="admin-password-confirm">Confirme a nova senha</label>
+                    <input class="text-input" id="admin-password-confirm" type="password" minlength="8" maxlength="128"
+                        autocomplete="new-password">
+                    <div class="assistant-admin-actions">
+                        <button class="button-primary" id="admin-password-save" type="button">Alterar senha</button>
+                    </div>
+                    <p class="form-status" id="admin-password-status" role="status" aria-live="polite"></p>
+                </section>
                 <div class="assistant-admin-list" id="assistant-admin-list"></div>
                 <div class="assistant-admin-actions">
                     <button id="assistant-admin-add" type="button">Adicionar usuário</button>
@@ -1163,6 +1356,44 @@
                     type="button">Cancelar</button>
                 <button class="history-autocomplete-submit" id="history-autocomplete-submit" type="button">Completar
                     dados</button>
+            </div>
+        </section>
+    </div>
+    <div class="profile-dialog-overlay" id="profile-member-dialog-overlay" hidden>
+        <section class="profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-member-dialog-title">
+            <h2 id="profile-member-dialog-title">Remover integrante do perfil</h2>
+            <p id="profile-member-dialog-person"></p>
+            <fieldset>
+                <legend>O que acontecerá com esta pessoa?</legend>
+                <label class="profile-dialog-choice"><input type="radio" name="profile-member-action" value="new-profile">
+                    <span>Continuará no CRAS (Novo Perfil)</span></label>
+                <label class="profile-dialog-choice"><input type="radio" name="profile-member-action" value="transfer">
+                    <span>Transferido para outro Perfil</span></label>
+                <label class="profile-dialog-choice"><input type="radio" name="profile-member-action" value="ghost">
+                    <span>Nenhuma das alternativas (Exclusão definitiva / Fantasma)</span></label>
+            </fieldset>
+            <div id="profile-transfer-target-wrap" hidden>
+                <label class="field-label" for="profile-transfer-target">ID do Perfil, CPF ou nome</label>
+                <input class="text-input" id="profile-transfer-target" type="search" autocomplete="off"
+                    placeholder="Pesquisar perfil de destino">
+                <select class="select-input" id="profile-transfer-target-select" aria-label="Perfil de destino" hidden></select>
+            </div>
+            <div class="profile-dialog-actions">
+                <button class="button-secondary" id="profile-member-cancel" type="button">Cancelar</button>
+                <button class="button-primary" id="profile-member-confirm" type="button">Confirmar alteração</button>
+            </div>
+            <p class="form-status" id="profile-member-dialog-status" role="status" aria-live="polite"></p>
+        </section>
+    </div>
+    <div class="profile-dialog-overlay" id="profile-death-dialog-overlay" hidden>
+        <section class="profile-dialog" role="alertdialog" aria-modal="true" aria-labelledby="profile-death-dialog-title">
+            <h2 id="profile-death-dialog-title">Confirmar óbito do responsável familiar?</h2>
+            <p id="profile-death-dialog-message"></p>
+            <label class="profile-dialog-choice"><input id="profile-death-confirm-checkbox" type="checkbox">
+                <span>Confirmo que o responsável familiar faleceu. O perfil será encerrado e seus integrantes ficarão como fantasmas.</span></label>
+            <div class="profile-dialog-actions">
+                <button class="button-secondary" id="profile-death-cancel" type="button">Cancelar</button>
+                <button class="button-primary" id="profile-death-confirm" type="button" disabled>Confirmar óbito</button>
             </div>
         </section>
     </div>

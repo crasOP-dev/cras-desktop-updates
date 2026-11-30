@@ -57,6 +57,30 @@ a fila do Atendimento Técnico. O Estagiário pode adquirir uma pasta sem inicia
 o atendimento; a fila mostra quem a retirou e quando. Ele pode devolver a
 própria pasta à fila.
 
+### Perfis familiares e senhas
+
+Cada perfil familiar recebe um ID numérico sequencial; não há ID individual
+visível por pessoa. O histórico de atendimentos pode ser vinculado ao perfil,
+que reúne seus integrantes e responsável. Durante um atendimento técnico
+iniciado, a técnica pode usar **Adicionar ao perfil familiar** na fila.
+
+A gestão de perfis permite adicionar, transferir e remover integrantes. Ao
+remover alguém, a equipe escolhe entre criar um novo perfil, transferir para
+outro perfil ou preservar a pessoa como fantasma, mantendo o histórico. O
+registro de óbito tem opção **Cancelar**; as mudanças de perfil podem ser
+desfeitas imediatamente.
+
+Em **Configurações**, Admin pode definir o prazo de inatividade entre 3 e 5
+anos (padrão: 5). A aba de pendências e os lembretes semanais são destinados à
+Recepção e ao Estagiário. **Manter assim** conserva o perfil pendente;
+**Excluir os dados** remove o perfil ativo e mantém os registros históricos
+como fantasmas. Perfis e prazo são sincronizados e incluídos nos backups; as
+telas são responsivas para celulares e tablets.
+
+Somente **adm.dev** pode alterar senhas pela Gestão de usuários. A troca exige
+a senha atual do administrador, validação no servidor central e uma nova senha
+de 8 a 128 caracteres.
+
 O chat também está disponível no celular em tela cheia, com avisos gerais,
 conversas individuais, histórico paginado, emojis, imagens/GIFs e vínculo de
 pessoa à recomendação. As mensagens são consultadas e enviadas pelo servidor
@@ -69,11 +93,8 @@ exigirá uma nova validação; o login individual do usuário continua separado.
 
 ### Pessoas, atendimentos manuais e anotações
 
-Cada pessoa recebe um ID numérico sequencial do servidor central, independente
-do CPF. Enquanto um registro ainda não chegou ao servidor, o sistema mostra o
-ID como pendente. Registros antigos são associados automaticamente somente
-quando CPF e nome normalizados coincidem; sem CPF ou com dados conflitantes,
-eles permanecem separados.
+O ID sequencial identifica o perfil familiar, não cada pessoa. Atendimentos
+antigos podem ser associados manualmente a um perfil pela linha do tempo.
 
 Técnicas e Cadastradoras podem registrar manualmente atendimentos concluídos.
 Esses registros são gravados primeiro no dispositivo da profissional e

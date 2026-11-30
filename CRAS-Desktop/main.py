@@ -85,6 +85,7 @@ MOBILE_ACCESS_ITERATIONS = 600_000
 
 EMPTY_SNAPSHOT = {"appointments": [], "people": [], "paaRecords": [], "settings": {}}
 VALID_USER_ROLES = {"assistant", "caseworker", "reception", "intern", "admin"}
+SYSTEM_ADMIN_USER_ID = "cras-system-admin-adm-dev"
 MOBILE_ACCESS_MIN_LENGTH = 12
 MOBILE_ACCESS_MAX_ATTEMPTS = 5
 MOBILE_ACCESS_WINDOW_SECONDS = 300
@@ -1313,6 +1314,73 @@ class PeerStore:
             challenge[1],
         )
         return hmac.compare_digest(expected, proof.lower())
+
+    def change_user_credential(
+        self,
+        actor_id: object,
+        target_id: object,
+        challenge_id: object,
+        proof: object,
+        credential: object,
+    ) -> bool:
+        if actor_id != SYSTEM_ADMIN_USER_ID:
+            raise PermissionError("Somente adm.dev pode alterar senhas de usuários.")
+        if not isinstance(target_id, str) or not target_id.strip() or len(target_id) > 100:
+            raise ValueError("O usuário de destino está inválido.")
+        validated_target, salt, password_hash = validate_user_credential(target_id, credential)
+        with self.lock, closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT payload FROM current_snapshot WHERE id = 1"
+            ).fetchone()
+        snapshot = json.loads(row[0]) if row else EMPTY_SNAPSHOT
+        settings = snapshot.get("settings")
+        if not isinstance(settings, dict):
+            raise ValueError("As configurações do servidor estão inválidas.")
+        snapshot_users = settings.get("cras-ouro-preto-usuarios-v1", [])
+        if not isinstance(snapshot_users, list):
+            raise ValueError("A lista de usuários do servidor está inválida.")
+        actor = next(
+            (user for user in snapshot_users
+             if isinstance(user, dict) and user.get("id") == SYSTEM_ADMIN_USER_ID),
+            None,
+        )
+        target = next(
+            (user for user in snapshot_users
+             if isinstance(user, dict) and user.get("id") == validated_target),
+            None,
+        )
+        if not actor or actor.get("role") != "admin":
+            raise PermissionError("A conta adm.dev não está autorizada no servidor central.")
+        if (
+            not target
+            or not isinstance(target.get("name"), str)
+            or not target["name"].strip()
+            or len(target["name"]) > 100
+            or target.get("role") not in VALID_USER_ROLES
+        ):
+            raise ValueError("O usuário de destino não existe no servidor central.")
+        if not self.verify_user_auth_challenge(actor_id, challenge_id, proof):
+            return False
+        with self.lock, closing(self.connect()) as db:
+            with db:
+                row = db.execute(
+                    "SELECT 1 FROM user_credentials WHERE user_id = ?",
+                    (validated_target,),
+                ).fetchone()
+                if row:
+                    db.execute(
+                        "UPDATE user_credentials SET salt = ?, password_hash = ?, display_name = ?, role = ? "
+                        "WHERE user_id = ?",
+                        (salt, password_hash, target["name"], target["role"], validated_target),
+                    )
+                else:
+                    db.execute(
+                        "INSERT INTO user_credentials "
+                        "(user_id, salt, password_hash, display_name, role) VALUES (?, ?, ?, ?, ?)",
+                        (validated_target, salt, password_hash, target["name"], target["role"]),
+                    )
+        return True
+
     def user_auth_attempt_allowed(self, address: str) -> bool:
         now = time.monotonic()
         with self.lock:
@@ -3270,6 +3338,49 @@ class CRASRequestHandler(BaseHTTPRequestHandler):
             except Exception:
                 logging.exception("Não foi possível autenticar a senha já cadastrada no servidor.")
                 self.send_json(500, {"error": "Não foi possível validar a senha no servidor."}, origin)
+            return
+        if path == "/api/user/change-password":
+            if not self.is_private_network_request():
+                self.send_error(403)
+                return
+            origin = self.headers.get("Origin")
+            if origin and not self.is_allowed_local_origin(origin):
+                self.send_error(403)
+                return
+            address = self.client_address[0]
+            if not self.store.user_auth_attempt_allowed(address):
+                self.send_json(
+                    429,
+                    {"error": "Muitas tentativas de autenticação. Aguarde cinco minutos e tente novamente."},
+                    origin,
+                )
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 8192:
+                    raise ValueError("Tamanho do pedido de alteração de senha inválido.")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("O pedido de alteração de senha está inválido.")
+                changed = self.store.change_user_credential(
+                    payload.get("actorId"),
+                    payload.get("targetId"),
+                    payload.get("challengeId"),
+                    payload.get("proof"),
+                    payload.get("credential"),
+                )
+                self.store.record_user_auth_attempt(address, not changed)
+                if not changed:
+                    self.send_json(401, {"error": "Senha atual incorreta ou desafio expirado."}, origin)
+                    return
+                self.send_json(200, {"changed": True}, origin)
+            except PermissionError as error:
+                self.send_json(403, {"error": str(error)}, origin)
+            except (ValueError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)}, origin)
+            except Exception:
+                logging.exception("Não foi possível alterar a senha do usuário.")
+                self.send_json(500, {"error": "Não foi possível alterar a senha do usuário."}, origin)
             return
         if path == "/api/chat/messages":
             if not self.is_local_app_request():
