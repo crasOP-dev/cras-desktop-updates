@@ -5,6 +5,18 @@ por meio de GitHub Releases. O aplicativo instalado consulta a versão mais
 recente ao iniciar, pede confirmação e substitui somente o executável. Os dados
 locais dos computadores não são enviados nem modificados pela atualização.
 
+## Novidades da v2.1.2
+
+- Iniciar atendimento técnico pela fila abre um espaço próprio com os dados da
+  pessoa, o perfil familiar e seus integrantes. A técnica pode transferir a
+  pessoa para outro perfil ou incluir integrantes.
+- As anotações ficam abaixo dos dados familiares, com texto longo, temas como
+  alimentação e acompanhamento, e um campo livre para outro tema. Os novos
+  metadados permanecem protegidos pela criptografia técnica existente.
+- Corrigido o salvamento do registro manual: a função que grava o atendimento
+  e a pessoa agora está acessível ao formulário, permitindo persistir os dados
+  antes da sincronização com o servidor.
+
 ## Sincronização e perfis
 
 Os registros são sincronizados automaticamente após cada gravação com o

@@ -946,6 +946,225 @@
         .queue-panel-content {
             width: 100%;
         }
+
+        .technical-session {
+            display: grid;
+            gap: 18px;
+        }
+
+        .technical-session-header,
+        .technical-session-section-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 18px;
+        }
+
+        .technical-session-header {
+            padding: 22px 24px;
+            background: linear-gradient(120deg, var(--paper), var(--green-soft));
+            border: 1px solid var(--line);
+            border-left: 5px solid var(--green);
+            border-radius: 12px;
+            box-shadow: var(--shadow);
+        }
+
+        .technical-session-header h1,
+        .technical-session-section-heading h2 {
+            margin: 0;
+        }
+
+        .technical-session-subtitle,
+        .technical-session-section-heading .section-note {
+            margin: 7px 0 0;
+            color: var(--muted);
+        }
+
+        .technical-session-header-actions,
+        .technical-session-inline-control {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .technical-session-header-actions button,
+        .technical-session-inline-control button,
+        .technical-session-add-member button {
+            min-height: 46px;
+        }
+
+        .technical-session-family,
+        .technical-session-notes {
+            display: grid;
+            gap: 18px;
+            padding: 22px;
+        }
+
+        .technical-session-profile-badge {
+            flex: 0 0 auto;
+            padding: 8px 12px;
+            color: var(--green-dark);
+            background: var(--green-soft);
+            border: 1px solid var(--line);
+            border-radius: 999px;
+            font-weight: 700;
+        }
+
+        .technical-session-members {
+            display: grid;
+            gap: 8px;
+            margin: 0;
+            padding: 0;
+            list-style: none;
+        }
+
+        .technical-session-members li {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 12px;
+            background: var(--canvas);
+            border: 1px solid var(--line);
+            border-radius: 9px;
+        }
+
+        .technical-session-members li.is-responsible {
+            background: var(--green-soft);
+            border-color: var(--green);
+        }
+
+        .technical-session-member-number {
+            display: grid;
+            flex: 0 0 30px;
+            width: 30px;
+            height: 30px;
+            place-items: center;
+            color: var(--green-dark);
+            background: var(--paper);
+            border-radius: 50%;
+            font-weight: 700;
+        }
+
+        .technical-session-responsible {
+            display: block;
+            margin-top: 3px;
+            color: var(--green-dark);
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        .technical-session-transfer,
+        .technical-session-add-member {
+            display: grid;
+            gap: 10px;
+            padding-top: 14px;
+            border-top: 1px solid var(--line);
+        }
+
+        .technical-session-add-member h3 {
+            margin: 0;
+            font-size: 16px;
+        }
+
+        .technical-session-member-fields {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(180px, .55fr);
+            gap: 12px;
+        }
+
+        .technical-session-optional {
+            color: var(--muted);
+            font-weight: 400;
+        }
+
+        .technical-session-empty,
+        .technical-session-warning {
+            margin: 0;
+            padding: 12px 14px;
+            color: var(--muted);
+            background: var(--canvas);
+            border-radius: 8px;
+        }
+
+        .technical-session-warning {
+            color: var(--red);
+            background: var(--sand-soft);
+        }
+
+        .technical-session-note-list {
+            display: grid;
+            gap: 12px;
+        }
+
+        .technical-session-note {
+            padding: 15px;
+            background: var(--canvas);
+            border: 1px solid var(--line);
+            border-radius: 9px;
+            overflow-wrap: anywhere;
+        }
+
+        .technical-session-note-meta {
+            margin: 0 0 8px;
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .technical-session-note-text {
+            margin: 0;
+            line-height: 1.6;
+            white-space: pre-wrap;
+        }
+
+        .technical-session-note-topics,
+        .technical-annotation-topic-options {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .technical-session-note-topics span {
+            padding: 5px 9px;
+            color: var(--green-dark);
+            background: var(--green-soft);
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        .technical-annotation-topics {
+            min-width: 0;
+            margin: 0;
+            padding: 0;
+            border: 0;
+        }
+
+        .technical-annotation-topics legend {
+            margin-bottom: 8px;
+        }
+
+        .technical-annotation-topic {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            min-height: 42px;
+            padding: 7px 11px;
+            background: var(--paper);
+            border: 1px solid var(--line);
+            border-radius: 999px;
+            cursor: pointer;
+        }
+
+        .technical-annotation-topic input {
+            width: 18px;
+            height: 18px;
+            accent-color: var(--green);
+        }
+
+        .technical-session-notes .technical-session-section-heading {
+            align-items: flex-start;
+        }
+
         .user-login-card .login-server-password-toggle {
             width: 100%;
             margin-top: 10px;
@@ -4109,6 +4328,26 @@
             }
 
             .queue-panel-content .queue-dashboards {
+                grid-template-columns: 1fr;
+            }
+
+            .technical-session-header,
+            .technical-session-section-heading {
+                align-items: stretch;
+                flex-direction: column;
+            }
+
+            .technical-session-header-actions,
+            .technical-session-inline-control {
+                display: grid;
+                grid-template-columns: 1fr;
+            }
+
+            .technical-session-profile-badge {
+                align-self: flex-start;
+            }
+
+            .technical-session-member-fields {
                 grid-template-columns: 1fr;
             }
 

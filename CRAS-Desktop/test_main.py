@@ -1849,6 +1849,52 @@ class LocalAppRequestTests(unittest.TestCase):
 
         self.assertTrue(handler.is_local_app_request())
 
+    def test_local_snapshot_endpoint_persists_appointment_records(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = PeerStore(Path(temporary_directory) / "snapshot.sqlite3")
+            appointment = {
+                "id": "appointment-endpoint-test",
+                "createdAt": "2026-01-02T10:00:00Z",
+                "nome": "Pessoa Teste",
+                "cpf": "12345678901",
+                "profileId": "1",
+            }
+            payload = {
+                "snapshot": {
+                    "appointments": [appointment],
+                    "people": [],
+                    "paaRecords": [],
+                    "settings": {},
+                },
+                "expectedRevision": store.get_revision(),
+                "actorRole": "reception",
+            }
+            body = json.dumps(payload).encode("utf-8")
+            handler = object.__new__(CRASRequestHandler)
+            handler.path = "/api/local-snapshot"
+            handler.headers = {
+                "Content-Length": str(len(body)),
+                "Origin": f"http://127.0.0.1:{PORT}",
+            }
+            handler.client_address = ("127.0.0.1", 12345)
+            handler.rfile = io.BytesIO(body)
+            handler.store = store
+            handler.send_json = Mock()
+            handler.send_error = Mock()
+
+            handler.do_POST()
+
+            handler.send_error.assert_not_called()
+            status, response, _ = handler.send_json.call_args.args
+            self.assertEqual(status, 200)
+            self.assertGreater(response["revision"], 0)
+            saved = store.get_local_state()["snapshot"]["appointments"]
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(saved[0]["id"], appointment["id"])
+            self.assertEqual(saved[0]["nome"], appointment["nome"])
+            self.assertEqual(saved[0]["profileId"], appointment["profileId"])
+            self.assertTrue(saved[0]["personKey"])
+
     def test_central_server_discovery_accepts_same_origin_get_without_origin_header(self):
         handler = object.__new__(CRASRequestHandler)
         handler.path = "/api/central-servers"
@@ -1966,7 +2012,7 @@ class LocalAppRequestTests(unittest.TestCase):
 
         handler.do_GET()
 
-        self.assertIn(b"cras-mobile-shell-v5", handler.wfile.getvalue())
+        self.assertIn(b"cras-mobile-shell-v6", handler.wfile.getvalue())
         self.assertIn(b'"/CRAS.css"', handler.wfile.getvalue())
         self.assertIn(b'"/CRAS.js"', handler.wfile.getvalue())
         handler.send_header.assert_any_call("Content-Type", "application/javascript; charset=utf-8")

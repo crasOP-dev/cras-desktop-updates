@@ -114,30 +114,6 @@
                     }
                 }
 
-                async function saveAppointmentAndPeople(records, nextPeople) {
-                    try {
-                        const actorRole = activeUser?.role;
-                        stampSyncAuthority(STORAGE_RECORDS, records, actorRole);
-                        const persistedRecords = await protectTechnicalAnnotations(records);
-                        const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords);
-                        await database.transaction("rw", database.appointments, database.settings, async () => {
-                            if (idsToDelete.length) await database.appointments.bulkDelete(idsToDelete);
-                            if (recordsToWrite.length) await database.appointments.bulkPut(recordsToWrite);
-                            await database.settings.put({ key: STORAGE_PEOPLE, value: nextPeople });
-                        });
-                        storageCache.set(STORAGE_RECORDS, records);
-                        storageCache.set(STORAGE_PEOPLE, nextPeople);
-                        scheduleLocalSnapshotPersist(actorRole);
-                        schedulePeerSync(actorRole);
-                        syncPendingChanges = true;
-                        updateSyncIndicator();
-                        return true;
-                    } catch (error) {
-                        console.error("Falha ao salvar atendimento e cadastro da pessoa.", error);
-                        showToast("Não foi possível salvar o atendimento e o cadastro da pessoa neste dispositivo.");
-                        return false;
-                    }
-                }
                 dismissBootScreen();
             };
             if (!window.Dexie) {
@@ -324,12 +300,15 @@
             const paaHistoryGroups = document.getElementById("paa-history-groups");
             const paaEmptyState = document.getElementById("paa-empty-state");
             const attendanceTab = document.getElementById("attendance-tab");
+            const technicalSessionTab = document.getElementById("technical-session-tab");
             const profilesTab = document.getElementById("profiles-tab");
             const pendingProfilesTab = document.getElementById("pending-profiles-tab");
             const paaTab = document.getElementById("paa-tab");
             const queuesTab = document.getElementById("queues-tab");
             const chatToggle = document.getElementById("chat-toggle");
             const attendancePanel = document.getElementById("attendance-panel");
+            const technicalSessionPanel = document.getElementById("technical-session-panel");
+            const technicalSessionContent = document.getElementById("technical-session-content");
             const paaPanel = document.getElementById("paa-panel");
             const queuesPanel = document.getElementById("queues-panel");
             const queuePanelContentElement = document.getElementById("queue-panel-content");
@@ -776,6 +755,7 @@
             const technicalPlaintextCache = new Map();
             let rememberedUserId = "";
             let currentMainTab = "attendance";
+            let activeTechnicalSession = null;
             let routes = readStorage(STORAGE_ROUTES, null);
             if (!Array.isArray(routes)) routes = [...DEFAULT_ROUTES];
             routes = routes.filter(route => typeof route === "string" && route.trim());
@@ -3875,6 +3855,31 @@
                 }
             }
 
+            async function saveAppointmentAndPeople(records, nextPeople) {
+                try {
+                    const actorRole = activeUser?.role;
+                    stampSyncAuthority(STORAGE_RECORDS, records, actorRole);
+                    const persistedRecords = await protectTechnicalAnnotations(records);
+                    const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords);
+                    await database.transaction("rw", database.appointments, database.settings, async () => {
+                        if (idsToDelete.length) await database.appointments.bulkDelete(idsToDelete);
+                        if (recordsToWrite.length) await database.appointments.bulkPut(recordsToWrite);
+                        await database.settings.put({ key: STORAGE_PEOPLE, value: nextPeople });
+                    });
+                    storageCache.set(STORAGE_RECORDS, records);
+                    storageCache.set(STORAGE_PEOPLE, nextPeople);
+                    scheduleLocalSnapshotPersist(actorRole);
+                    schedulePeerSync(actorRole);
+                    syncPendingChanges = true;
+                    updateSyncIndicator();
+                    return true;
+                } catch (error) {
+                    console.error("Falha ao salvar atendimento e cadastro da pessoa.", error);
+                    showToast("Não foi possível salvar o atendimento e o cadastro da pessoa neste dispositivo.");
+                    return false;
+                }
+            }
+
             function mergeUnique(existingItems, newItems, getKey) {
                 const merged = [...existingItems];
                 const knownKeys = new Set(merged.map(item => getKey(item).toLocaleLowerCase("pt-BR")));
@@ -5403,7 +5408,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     <p class="queue-meta">ID do Perfil: ${record.profileId ? `#${escapeHtml(record.profileId)}` : "Sem perfil"}</p>
                     ${acquiredBy ? `<p class="queue-meta">Pasta adquirida por ${escapeHtml(acquiredBy.name || "Estagiário")}${service.assistanceAcquiredAt ? ` às ${escapeHtml(formatDateTime(service.assistanceAcquiredAt))}` : ""}</p>` : ""}
                     ${service.startedBy ? `<p class="queue-meta">Iniciado por: ${escapeHtml(service.startedBy.name)}${creditedNames.length > 1 ? ` · Equipe: ${escapeHtml(creditedNames.join(", "))}` : ""}</p>` : ""}
-                    <div class="queue-actions"><button class="queue-action" type="button" data-queue-action="${started ? "finish" : "start"}" data-queue-type="${queueType}" data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(service.id)}">${started ? "Finalizar atendimento" : "Iniciar atendimento"}</button>${annotationsAction}${profileAction}${!started && ["reception", "intern"].includes(activeUser?.role) ? `<button class="button-secondary" type="button" data-queue-action="finish" data-queue-type="${queueType}" data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(service.id)}">Finalizar fila</button>` : ""}${folderAction}</div>
+                    <div class="queue-actions"><button class="queue-action" type="button" data-queue-action="${started && activeUser?.role === "assistant" && queueType === "assistencia" ? "continue" : started ? "finish" : "start"}" data-queue-type="${queueType}" data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(service.id)}">${started && activeUser?.role === "assistant" && queueType === "assistencia" ? "Continuar atendimento" : started ? "Finalizar atendimento" : "Iniciar atendimento"}</button>${annotationsAction}${profileAction}${!started && ["reception", "intern"].includes(activeUser?.role) ? `<button class="button-secondary" type="button" data-queue-action="finish" data-queue-type="${queueType}" data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(service.id)}">Finalizar fila</button>` : ""}${folderAction}</div>
                     <details class="queue-transfer">
                         <summary>Alterar encaminhamento ou equipe</summary>
                         <label class="field-label">Encaminhamento<select class="select-input" data-transfer-route>${routeOptions}</select></label>
@@ -5413,6 +5418,143 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         <button class="button-secondary" type="button" data-save-team data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(service.id)}" data-queue-type="${queueType}">Salvar equipe</button>
                     </details>
                 </article>`;
+            }
+
+            function renderTechnicalSession() {
+                if (!activeTechnicalSession) {
+                    technicalSessionContent.innerHTML = "";
+                    return;
+                }
+                const record = appointments.find(item => item.id === activeTechnicalSession.recordId);
+                const service = record && getRecordServices(record)
+                    .find(item => item.id === activeTechnicalSession.serviceId);
+                if (!record || !service || getServiceState(service, "assistencia").finished === true
+                    || activeUser?.role !== "assistant") {
+                    activeTechnicalSession = null;
+                    technicalSessionContent.innerHTML = "";
+                    selectMainTab("queues");
+                    return;
+                }
+                const memberships = findProfileMemberships(record);
+                const profile = memberships.find(item => item.profile.id === record.profileId)?.profile
+                    || memberships[0]?.profile;
+                const profiles = [...profileState.profiles].sort((left, right) =>
+                    Number(left.id) - Number(right.id));
+                const annotationEntries = getAnnotationEntries(record, "assistencia");
+                const profileOptions = profiles.map(item => {
+                    const responsible = item.members.find(member => member.id === item.responsibleMemberId)
+                        || item.members[0];
+                    return `<option value="${escapeHtml(item.id)}" ${item.id === profile?.id ? "disabled" : ""}>Perfil #${escapeHtml(item.id)} · ${escapeHtml(responsible?.name || "Sem responsável")}</option>`;
+                }).join("");
+                const members = profile?.members || [];
+                technicalSessionContent.innerHTML = `
+                    <header class="technical-session-header">
+                        <div>
+                            <p class="eyebrow">Atendimento técnico</p>
+                            <h1 tabindex="-1">${escapeHtml(record.nome || "Pessoa atendida")}</h1>
+                            <p class="technical-session-subtitle">${escapeHtml(formatCpf(record.cpf))} · ${escapeHtml(displayRouteName(service.route))}</p>
+                        </div>
+                        <div class="technical-session-header-actions">
+                            <button class="button-secondary" type="button" data-session-back>Voltar à fila</button>
+                            <button class="button-primary" type="button" data-session-finish>Finalizar atendimento</button>
+                        </div>
+                    </header>
+                    <section class="panel technical-session-family" aria-labelledby="technical-session-family-title">
+                        <div class="technical-session-section-heading">
+                            <div>
+                                <p class="eyebrow">Pessoa e família</p>
+                                <h2 id="technical-session-family-title">Perfil familiar</h2>
+                            </div>
+                            <span class="technical-session-profile-badge">${profile
+                                ? `Perfil #${escapeHtml(profile.id)}`
+                                : "Sem perfil vinculado"}</span>
+                        </div>
+                        ${profile
+                            ? `<ul class="technical-session-members">${members.map((member, index) => `
+                                <li class="${member.id === profile.responsibleMemberId ? "is-responsible" : ""}">
+                                    <span class="technical-session-member-number">${index + 1}</span>
+                                    <span><strong>${escapeHtml(member.name)}</strong>
+                                        ${member.id === profile.responsibleMemberId ? `<span class="technical-session-responsible">Responsável familiar</span>` : ""}
+                                    </span>
+                                </li>`).join("")}</ul>`
+                            : `<p class="technical-session-empty">Esta pessoa ainda não está vinculada a um perfil familiar.</p>`}
+                        ${memberships.length > 1
+                            ? `<p class="technical-session-warning" role="status">A pessoa aparece em mais de um perfil. Resolva a duplicidade antes de transferi-la.</p>`
+                            : ""}
+                        <div class="technical-session-transfer">
+                            <label class="field-label" for="technical-session-target-profile">Transferir a pessoa atendida para outro perfil</label>
+                            <div class="technical-session-inline-control">
+                                <select class="select-input" id="technical-session-target-profile"
+                                    ${!profiles.length || memberships.length > 1 || profiles.every(item => item.id === profile?.id) ? "disabled" : ""}>
+                                    <option value="">Selecione o perfil de destino</option>${profileOptions}
+                                </select>
+                                <button class="button-secondary" type="button" data-session-move-person
+                                    ${!profiles.length || memberships.length > 1 || profiles.every(item => item.id === profile?.id) ? "disabled" : ""}>
+                                    Mover pessoa
+                                </button>
+                            </div>
+                        </div>
+                        ${!profile ? `<button class="button-secondary" type="button" data-session-create-profile
+                            ${memberships.length > 1 || !record.nome ? "disabled" : ""}>Criar perfil para esta pessoa</button>` : ""}
+                        <form class="technical-session-add-member" data-session-add-member>
+                            <h3>Adicionar integrante à família</h3>
+                            <div class="technical-session-member-fields">
+                                <label class="field-label">Nome
+                                    <input class="text-input" name="member-name" maxlength="160" required
+                                        autocomplete="name" placeholder="Nome completo">
+                                </label>
+                                <label class="field-label">CPF <span class="technical-session-optional">(opcional)</span>
+                                    <input class="text-input" name="member-cpf" inputmode="numeric" maxlength="11"
+                                        autocomplete="off" placeholder="Somente números">
+                                </label>
+                            </div>
+                            <p class="hint">A pessoa será verificada e, se já estiver em outro perfil, você poderá confirmar a transferência.</p>
+                            <button class="button-secondary" type="submit"
+                                ${!profile || memberships.length > 1 ? "disabled" : ""}>Adicionar integrante</button>
+                        </form>
+                    </section>
+                    <section class="panel technical-session-notes" aria-labelledby="technical-session-notes-title">
+                        <div class="technical-session-section-heading">
+                            <div>
+                                <p class="eyebrow">Registro reservado à equipe técnica</p>
+                                <h2 id="technical-session-notes-title">Anotações do atendimento</h2>
+                                <p class="section-note">Registre o acompanhamento em texto livre e marque os temas pertinentes.</p>
+                            </div>
+                            <button class="button-primary" type="button" data-annotation-record="${escapeHtml(record.id)}">
+                                ${annotationEntries.length ? "Adicionar ou editar anotação" : "Escrever anotação"}
+                            </button>
+                        </div>
+                        ${annotationEntries.length
+                            ? `<div class="technical-session-note-list">${annotationEntries.map(entry => `
+                                <article class="technical-session-note">
+                                    <p class="technical-session-note-meta">${escapeHtml(entry.authorName || "Equipe técnica")} · ${escapeHtml(formatDateTime(entry.createdAt || record.createdAt))}</p>
+                                    ${Array.isArray(entry.focusAreas) && entry.focusAreas.length
+                                        ? `<p class="technical-session-note-topics">${entry.focusAreas.map(topic => `<span>${escapeHtml(topic)}</span>`).join("")}</p>` : ""}
+                                    ${entry.customField ? `<p class="technical-session-note-meta">Outro tema: ${escapeHtml(entry.customField)}</p>` : ""}
+                                    <p class="technical-session-note-text">${escapeHtml(entry.text)}</p>
+                                </article>`).join("")}</div>`
+                            : `<p class="technical-session-empty">Ainda não há anotações técnicas neste atendimento.</p>`}
+                    </section>`;
+            }
+
+            async function finishTechnicalSession() {
+                if (!activeTechnicalSession) return;
+                const session = activeTechnicalSession;
+                const saved = await updateQueueService(session.recordId, session.serviceId, service => {
+                    const state = { ...getServiceState(service, "assistencia") };
+                    state.finished = true;
+                    state.finishedAt = new Date().toISOString();
+                    delete state.finishedBy;
+                    delete state.finishedFollowupAt;
+                    service.states.assistencia = state;
+                    return service;
+                });
+                if (!saved) return;
+                activeTechnicalSession = null;
+                technicalSessionTab.hidden = true;
+                renderTechnicalSession();
+                selectMainTab("queues");
+                showToast("Atendimento técnico finalizado.");
             }
 
             function queueEntryTimestamp(record, queueType) {
@@ -5574,7 +5716,15 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         showToast("Seu perfil não tem permissão para alterar esta fila.");
                         return;
                     }
-                    await updateQueueService(recordId, serviceId, service => {
+                    if (queueAction === "continue" && activeUser?.role === "assistant"
+                        && queueType === "assistencia") {
+                        activeTechnicalSession = { recordId, serviceId };
+                        renderTechnicalSession();
+                        selectMainTab("technical-session");
+                        technicalSessionContent.querySelector("h1")?.focus();
+                        return;
+                    }
+                    const saved = await updateQueueService(recordId, serviceId, service => {
                         const state = { ...getServiceState(service, queueType) };
                         const now = new Date().toISOString();
                         if (queueAction === "start") {
@@ -5597,6 +5747,14 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         service.states[queueType] = state;
                         return service;
                     });
+                    if (saved && queueAction === "start" && queueType === "assistencia"
+                        && activeUser?.role === "assistant") {
+                        activeTechnicalSession = { recordId, serviceId };
+                        technicalSessionTab.hidden = false;
+                        renderTechnicalSession();
+                        selectMainTab("technical-session");
+                        technicalSessionContent.querySelector("h1")?.focus();
+                    }
                     return;
                 }
                 if (transfer) {
@@ -5842,6 +6000,66 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         console.error("Falha ao atualizar o serviço da fila.", error);
                         showToast("Não foi possível atualizar o atendimento.");
                     });
+                });
+            });
+            technicalSessionTab.addEventListener("click", () => selectMainTab("technical-session"));
+            technicalSessionContent.addEventListener("click", event => {
+                const button = event.target.closest("button");
+                if (!button) return;
+                if (button.hasAttribute("data-session-back")) {
+                    selectMainTab("queues");
+                    return;
+                }
+                if (button.hasAttribute("data-session-finish")) {
+                    finishTechnicalSession().catch(error => {
+                        console.error("Não foi possível finalizar o atendimento técnico.", error);
+                        showToast("Não foi possível finalizar o atendimento.");
+                    });
+                    return;
+                }
+                const record = activeTechnicalSession
+                    && appointments.find(item => item.id === activeTechnicalSession.recordId);
+                if (!record) return;
+                if (button.hasAttribute("data-session-create-profile")) {
+                    createFamilyProfile(record.nome, record.cpf, record.id).catch(error => {
+                        console.error("Não foi possível criar o perfil da pessoa atendida.", error);
+                        showToast("Não foi possível criar o perfil familiar.");
+                    });
+                    return;
+                }
+                if (button.hasAttribute("data-session-move-person")) {
+                    const targetId = document.getElementById("technical-session-target-profile").value;
+                    if (!targetId) {
+                        showToast("Selecione um perfil de destino.");
+                        return;
+                    }
+                    addMemberToProfile(targetId, record.nome, record.cpf, record.id).catch(error => {
+                        console.error("Não foi possível transferir a pessoa atendida.", error);
+                        showToast("Não foi possível transferir a pessoa atendida.");
+                    });
+                }
+            });
+            technicalSessionContent.addEventListener("submit", event => {
+                const form = event.target.closest("[data-session-add-member]");
+                if (!form) return;
+                event.preventDefault();
+                const session = activeTechnicalSession;
+                const record = session && appointments.find(item => item.id === session.recordId);
+                if (!record) return;
+                const memberships = findProfileMemberships(record);
+                const targetId = memberships[0]?.profile.id
+                    || document.getElementById("technical-session-target-profile").value;
+                if (!targetId) {
+                    showToast("Selecione um perfil ou crie um perfil para a pessoa atendida.");
+                    return;
+                }
+                const name = form.elements.namedItem("member-name").value;
+                const cpf = form.elements.namedItem("member-cpf").value;
+                addMemberToProfile(targetId, name, cpf, record.id).then(saved => {
+                    if (saved) showToast("Integrante adicionado ao perfil familiar.");
+                }).catch(error => {
+                    console.error("Não foi possível adicionar o integrante ao perfil.", error);
+                    showToast("Não foi possível adicionar o integrante.");
                 });
             });
             document.addEventListener("click", event => {
@@ -6138,6 +6356,17 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 showToast("Encaminhamento removido; os demais foram mantidos.");
             }
 
+            const TECHNICAL_ANNOTATION_TOPICS = [
+                "Alimentação",
+                "Acompanhada",
+                "Saúde",
+                "Benefícios",
+                "Visita domiciliar",
+                "Documentação",
+                "Encaminhamento",
+                "Rede de apoio"
+            ];
+
             function annotationCategoryLabel(category) {
                 return category === "assistencia" ? "Anotações técnicas" : "Anotações cadastrais";
             }
@@ -6148,18 +6377,35 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const attendedAt = entry.attendanceDate || record.createdAt;
                 const editedBy = entry.updatedBy && entry.updatedBy !== entry.authorName
                     ? ` · Editada por ${entry.updatedBy}` : "";
+                const topics = Array.isArray(entry.focusAreas) ? entry.focusAreas : [];
                 return `<div class="appointment-annotation-entry">
                     <p class="appointment-annotation-meta">${escapeHtml(author)} · ${escapeHtml(authorRole)} · Atendimento em ${escapeHtml(formatDateTime(attendedAt))}${escapeHtml(editedBy)}</p>
+                    ${topics.length ? `<p class="technical-session-note-topics">${topics.map(topic => `<span>${escapeHtml(topic)}</span>`).join("")}</p>` : ""}
+                    ${entry.customField ? `<p class="appointment-annotation-meta">Outro tema: ${escapeHtml(entry.customField)}</p>` : ""}
                     <textarea class="text-input" maxlength="6000" data-annotation-id="${escapeHtml(entry.id)}"
                         data-annotation-category="${category}" aria-label="${escapeHtml(annotationCategoryLabel(category))}">${escapeHtml(entry.text || "")}</textarea>
                 </div>`;
             }
 
             function blankAnnotationEntryMarkup(category, record) {
+                const topicIdPrefix = `technical-annotation-topic-${createPersonKey()}`;
                 return `<div class="appointment-annotation-entry">
                     <p class="appointment-annotation-meta">Nova anotação · ${escapeHtml(activeUser?.name || "Usuário")} · Atendimento em ${escapeHtml(formatDateTime(record.createdAt))}</p>
+                    ${category === "assistencia" ? `<fieldset class="technical-annotation-topics">
+                        <legend class="field-label">Temas (opcional)</legend>
+                        <div class="technical-annotation-topic-options">${TECHNICAL_ANNOTATION_TOPICS.map((topic, index) => `
+                            <label class="technical-annotation-topic" for="${topicIdPrefix}-${index}">
+                                <input id="${topicIdPrefix}-${index}" type="checkbox" data-annotation-topic value="${escapeHtml(topic)}">
+                                <span>${escapeHtml(topic)}</span>
+                            </label>`).join("")}</div>
+                    </fieldset>
+                    <label class="field-label">Outro tema
+                        <input class="text-input" type="text" maxlength="80" data-annotation-custom
+                            placeholder="Especifique outro assunto (opcional)">
+                    </label>` : ""}
                     <textarea class="text-input" maxlength="6000" data-annotation-new="true"
                         data-annotation-category="${category}" aria-label="Nova ${escapeHtml(annotationCategoryLabel(category))}"
+                        rows="${category === "assistencia" ? "9" : "5"}"
                         placeholder="Escreva a anotação deste atendimento."></textarea>
                 </div>`;
             }
@@ -6245,6 +6491,14 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                                 changed = true;
                             }
                         } else if (text) {
+                            const entryContainer = field.closest(".appointment-annotation-entry");
+                            const focusAreas = category === "assistencia"
+                                ? [...entryContainer.querySelectorAll("[data-annotation-topic]:checked")]
+                                    .map(input => input.value)
+                                : [];
+                            const customField = category === "assistencia"
+                                ? entryContainer.querySelector("[data-annotation-custom]")?.value.trim() || ""
+                                : "";
                             const entry = {
                                 id: createPersonKey(),
                                 text,
@@ -6253,7 +6507,9 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                                 attendanceDate: record.createdAt,
                                 createdAt: updatedAt,
                                 updatedAt,
-                                updatedBy: activeUser.name
+                                updatedBy: activeUser.name,
+                                ...(focusAreas.length ? { focusAreas } : {}),
+                                ...(customField ? { customField } : {})
                             };
                             entries.push(entry);
                             changed = true;
@@ -7648,7 +7904,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 select.disabled = matches.length === 0;
             }
 
-            async function addMemberToProfile(profileId, name, cpf) {
+            async function addMemberToProfile(profileId, name, cpf, linkedAppointmentId = "") {
                 const cleanName = name.trim().replace(/\s+/g, " ");
                 const cleanCpf = String(cpf || "").replace(/\D/g, "");
                 if (!cleanName || cleanName.length > 160 || (cleanCpf && cleanCpf.length !== 11)) {
@@ -7702,10 +7958,15 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         nextAppointments, existing.member, profileId, existing.profile.id
                     );
                 }
+                if (linkedAppointmentId) {
+                    nextAppointments = nextAppointments.map(item => item.id === linkedAppointmentId
+                        ? { ...item, profileId }
+                        : item);
+                }
                 return saveProfileMutation(nextState, nextAppointments);
             }
 
-            async function createFamilyProfile(name, cpf) {
+            async function createFamilyProfile(name, cpf, linkedAppointmentId = "") {
                 const cleanName = name.trim().replace(/\s+/g, " ");
                 const cleanCpf = String(cpf || "").replace(/\D/g, "");
                 if (!cleanName || cleanName.length > 160 || (cleanCpf && cleanCpf.length !== 11)) {
@@ -7746,6 +8007,11 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     nextAppointments = updateMemberAppointments(
                         nextAppointments, existing.member, newId, existing.profile.id
                     );
+                }
+                if (linkedAppointmentId) {
+                    nextAppointments = nextAppointments.map(item => item.id === linkedAppointmentId
+                        ? { ...item, profileId: newId }
+                        : item);
                 }
                 return saveProfileMutation(nextState, nextAppointments);
             }
@@ -8061,10 +8327,12 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 updateAdminOperationsStatus();
                 renderProfiles();
                 renderPendingProfiles();
+                renderTechnicalSession();
             }
 
             function selectMainTab(tab) {
                 const isStaff = activeUser?.role === "assistant" || activeUser?.role === "caseworker";
+                const canShowTechnicalSession = activeUser?.role === "assistant" && Boolean(activeTechnicalSession);
                 const mobileIntern = mobileClient && activeUser?.role === "intern";
                 const canShowQueues = hostedAppsScript || isStaff || mobileIntern;
                 const canShowPending = ["reception", "intern"].includes(activeUser?.role);
@@ -8073,24 +8341,32 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     selectedTab = canShowQueues ? "queues" : "attendance";
                 } else if (selectedTab === "queues" && !canShowQueues) {
                     selectedTab = "attendance";
+                } else if (selectedTab === "technical-session" && !canShowTechnicalSession) {
+                    selectedTab = canShowQueues ? "queues" : "attendance";
                 } else if (selectedTab === "pending-profiles" && !canShowPending) {
                     selectedTab = "attendance";
                 }
                 const showPaa = !isStaff && selectedTab === "paa" && Boolean(preferences.paaEnabled);
                 const showQueues = selectedTab === "queues" && canShowQueues;
+                const showTechnicalSession = selectedTab === "technical-session" && canShowTechnicalSession;
                 const showProfiles = selectedTab === "profiles";
                 const showPendingProfiles = selectedTab === "pending-profiles" && canShowPending;
                 currentMainTab = showQueues ? "queues" : showPaa ? "paa" : "attendance";
+                if (showTechnicalSession) currentMainTab = "technical-session";
                 if (showProfiles) currentMainTab = "profiles";
                 if (showPendingProfiles) currentMainTab = "pending-profiles";
+                technicalSessionTab.hidden = !canShowTechnicalSession;
                 queuesTab.setAttribute("aria-selected", String(showQueues));
+                technicalSessionTab.setAttribute("aria-selected", String(showTechnicalSession));
                 attendanceTab.setAttribute("aria-selected", String(!showPaa && !showQueues
-                    && !showProfiles && !showPendingProfiles));
+                    && !showTechnicalSession && !showProfiles && !showPendingProfiles));
                 profilesTab.setAttribute("aria-selected", String(showProfiles));
                 pendingProfilesTab.setAttribute("aria-selected", String(showPendingProfiles));
                 paaTab.setAttribute("aria-selected", String(showPaa));
                 queuesPanel.hidden = !showQueues;
-                attendancePanel.hidden = isStaff || showPaa || showProfiles || showPendingProfiles
+                technicalSessionPanel.hidden = !showTechnicalSession;
+                attendancePanel.hidden = isStaff || showPaa || showTechnicalSession
+                    || showProfiles || showPendingProfiles
                     || mobileIntern && showQueues;
                 document.getElementById("profiles-panel").hidden = !showProfiles;
                 document.getElementById("pending-profiles-panel").hidden = !showPendingProfiles;
@@ -8483,7 +8759,15 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                                 || !["assistant", "caseworker", "admin"].includes(entry.authorRole)
                                 || !validDate(entry.attendanceDate) || !validDate(entry.createdAt)
                                 || (entry.updatedAt !== undefined && !validDate(entry.updatedAt))
-                                || (entry.updatedBy !== undefined && typeof entry.updatedBy !== "string")) {
+                                || (entry.updatedBy !== undefined && typeof entry.updatedBy !== "string")
+                                || (entry.focusAreas !== undefined
+                                    && (category !== "assistencia" || !Array.isArray(entry.focusAreas)
+                                        || entry.focusAreas.length > TECHNICAL_ANNOTATION_TOPICS.length
+                                        || entry.focusAreas.some(topic => !TECHNICAL_ANNOTATION_TOPICS.includes(topic))
+                                        || new Set(entry.focusAreas).size !== entry.focusAreas.length))
+                                || (entry.customField !== undefined
+                                    && (category !== "assistencia" || typeof entry.customField !== "string"
+                                        || entry.customField.length > 80))) {
                                 throw new Error(`A anotação ${entryIndex + 1} do registro ${index + 1} está inválida.`);
                             }
                             return {
@@ -8494,7 +8778,9 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                                 attendanceDate: entry.attendanceDate,
                                 createdAt: entry.createdAt,
                                 ...(entry.updatedAt !== undefined ? { updatedAt: entry.updatedAt } : {}),
-                                ...(entry.updatedBy !== undefined ? { updatedBy: entry.updatedBy } : {})
+                                ...(entry.updatedBy !== undefined ? { updatedBy: entry.updatedBy } : {}),
+                                ...(entry.focusAreas !== undefined ? { focusAreas: [...entry.focusAreas] } : {}),
+                                ...(entry.customField !== undefined ? { customField: entry.customField } : {})
                             };
                         });
                     }

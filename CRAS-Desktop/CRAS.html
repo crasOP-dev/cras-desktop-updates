@@ -425,6 +425,8 @@
             <div class="main-tabs" role="tablist" aria-label="Módulos do sistema">
                 <button class="main-tab" id="queues-tab" type="button" role="tab" aria-selected="false"
                     aria-controls="queues-panel" hidden>Filas de atendimento</button>
+                <button class="main-tab" id="technical-session-tab" type="button" role="tab" aria-selected="false"
+                    aria-controls="technical-session-panel" hidden>Atendimento em curso</button>
                 <button class="main-tab" id="attendance-tab" type="button" role="tab" aria-selected="true"
                     aria-controls="attendance-panel">Atendimentos</button>
                 <button class="main-tab" id="profiles-tab" type="button" role="tab" aria-selected="false"
@@ -475,6 +477,10 @@
                     <button class="button-secondary" id="staff-history-next-page" type="button">Próxima</button>
                 </nav>
             </section>
+        </section>
+        <section class="tab-panel" id="technical-session-panel" role="tabpanel"
+            aria-labelledby="technical-session-tab" hidden>
+            <div class="technical-session" id="technical-session-content"></div>
         </section>
         <section class="tab-panel" id="attendance-panel" role="tabpanel" aria-labelledby="attendance-tab">
             <div class="workspace">
