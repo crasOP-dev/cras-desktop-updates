@@ -460,6 +460,31 @@ def validate_technical_e2ee_snapshot(snapshot: dict) -> bool:
     return True
 
 
+def preserve_technical_e2ee_setting(
+    current_snapshot: dict,
+    incoming_snapshot: dict,
+    actor_role: object,
+    device_label: str,
+) -> None:
+    current_config = current_snapshot["settings"].get(TECHNICAL_E2EE_SETTING)
+    if current_config is None:
+        return
+    incoming_config = incoming_snapshot["settings"].get(TECHNICAL_E2EE_SETTING)
+    if incoming_config is None:
+        if actor_role == "assistant":
+            raise ValueError(
+                "Este computador ainda não usa a criptografia técnica. Atualize o CRAS Desktop e sincronize novamente."
+            )
+        incoming_snapshot["settings"][TECHNICAL_E2EE_SETTING] = current_config
+    elif incoming_config["keyCheck"] != current_config["keyCheck"]:
+        if actor_role == "assistant":
+            raise ValueError(
+                f"A chave de criptografia técnica deste {device_label} não corresponde ao servidor."
+            )
+        incoming_snapshot["settings"][TECHNICAL_E2EE_SETTING] = current_config
+    validate_snapshot(incoming_snapshot)
+
+
 def validate_snapshot(snapshot: object) -> dict:
     if not isinstance(snapshot, dict):
         raise ValueError("O pacote de sincronização está inválido.")
@@ -1800,6 +1825,68 @@ class PeerStore:
         with self.lock, closing(self.connect()) as db:
             row = db.execute("SELECT revision FROM current_snapshot WHERE id = 1").fetchone()
             return int(row[0]) if row else 0
+    def reset_technical_encryption(self, key_config: object, actor_role: object) -> int:
+        if actor_role != "admin":
+            raise ValueError("Somente uma conta Admin pode redefinir a chave técnica.")
+        candidate = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {TECHNICAL_E2EE_SETTING: key_config},
+        }
+        technical_e2ee_enabled(candidate)
+        with self.lock, closing(self.connect()) as db:
+            with db:
+                central_row = db.execute(
+                    "SELECT value FROM metadata WHERE key = 'is_central_server'"
+                ).fetchone()
+                if not central_row or central_row[0] != "true":
+                    raise ValueError("A chave técnica só pode ser redefinida no servidor central.")
+                row = db.execute(
+                    "SELECT payload FROM current_snapshot WHERE id = 1"
+                ).fetchone()
+                current = validate_snapshot(json.loads(row[0])) if row else dict(EMPTY_SNAPSHOT)
+                if not technical_e2ee_enabled(current):
+                    raise ValueError("A chave técnica ainda não foi configurada neste servidor.")
+                if (
+                    current["settings"][TECHNICAL_E2EE_SETTING]["keyCheck"]
+                    == candidate["settings"][TECHNICAL_E2EE_SETTING]["keyCheck"]
+                ):
+                    raise ValueError("A nova chave técnica precisa ser diferente da chave atual.")
+                current["settings"][TECHNICAL_E2EE_SETTING] = candidate["settings"][
+                    TECHNICAL_E2EE_SETTING
+                ]
+                for record in current["appointments"]:
+                    record.pop("technicalAnnotationsCiphertext", None)
+                    annotations = record.get("annotations", {})
+                    record["annotations"] = {**annotations, "assistencia": []}
+                payload = canonical(validate_snapshot(current))
+                db.execute(
+                    "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
+                    (payload,),
+                )
+                peer_rows = db.execute(
+                    "SELECT peer_id, payload FROM peer_bases"
+                ).fetchall()
+                for peer_id, peer_payload in peer_rows:
+                    peer_snapshot = validate_snapshot(json.loads(peer_payload))
+                    peer_snapshot["settings"][TECHNICAL_E2EE_SETTING] = candidate[
+                        "settings"
+                    ][TECHNICAL_E2EE_SETTING]
+                    for record in peer_snapshot["appointments"]:
+                        record.pop("technicalAnnotationsCiphertext", None)
+                        annotations = record.get("annotations", {})
+                        record["annotations"] = {**annotations, "assistencia": []}
+                    db.execute(
+                        "UPDATE peer_bases SET payload = ? WHERE peer_id = ?",
+                        (canonical(validate_snapshot(peer_snapshot)), peer_id),
+                    )
+                revision = db.execute(
+                    "SELECT revision FROM current_snapshot WHERE id = 1"
+                ).fetchone()[0]
+        self.refresh_machine_export()
+        return int(revision)
+
     def save_local_snapshot(
         self, snapshot: object, expected_revision: object, actor_role: object = None
     ) -> int:
@@ -1814,11 +1901,10 @@ class PeerStore:
                 row = db.execute("SELECT payload, revision FROM current_snapshot WHERE id = 1").fetchone()
                 current_snapshot = validate_snapshot(json.loads(row[0])) if row else dict(EMPTY_SNAPSHOT)
                 current_e2ee = technical_e2ee_enabled(current_snapshot)
+                preserve_technical_e2ee_setting(
+                    current_snapshot, valid_snapshot, actor_role, "computador"
+                )
                 incoming_e2ee = technical_e2ee_enabled(valid_snapshot)
-                if current_e2ee and not incoming_e2ee:
-                    raise ValueError(
-                        "Este computador ainda não usa a criptografia técnica. Atualize o CRAS Desktop e sincronize novamente."
-                    )
                 if current_e2ee and (
                     current_snapshot["settings"][TECHNICAL_E2EE_SETTING]["keyCheck"]
                     != valid_snapshot["settings"][TECHNICAL_E2EE_SETTING]["keyCheck"]
@@ -1876,11 +1962,10 @@ class PeerStore:
                 row = db.execute("SELECT payload, revision FROM current_snapshot WHERE id = 1").fetchone()
                 current_snapshot = validate_snapshot(json.loads(row[0])) if row else dict(EMPTY_SNAPSHOT)
                 current_e2ee = technical_e2ee_enabled(current_snapshot)
+                preserve_technical_e2ee_setting(
+                    current_snapshot, valid_snapshot, actor_role, "computador"
+                )
                 incoming_e2ee = technical_e2ee_enabled(valid_snapshot)
-                if current_e2ee and not incoming_e2ee:
-                    raise ValueError(
-                        "Este computador ainda não usa a criptografia técnica. Atualize o CRAS Desktop e sincronize novamente."
-                    )
                 if current_e2ee and (
                     current_snapshot["settings"][TECHNICAL_E2EE_SETTING]["keyCheck"]
                     != valid_snapshot["settings"][TECHNICAL_E2EE_SETTING]["keyCheck"]
@@ -1956,11 +2041,21 @@ class PeerStore:
                 remote = validate_snapshot(json.loads(row[0])) if row else dict(EMPTY_SNAPSHOT)
                 remote_e2ee = technical_e2ee_enabled(remote)
                 local_e2ee = technical_e2ee_enabled(local)
-                if remote_e2ee and not local_e2ee:
+                if remote_e2ee and peer_role != "assistant" and (
+                    not local_e2ee
+                    or remote["settings"][TECHNICAL_E2EE_SETTING]["keyCheck"]
+                    != local["settings"][TECHNICAL_E2EE_SETTING]["keyCheck"]
+                ):
+                    local["settings"][TECHNICAL_E2EE_SETTING] = remote["settings"][
+                        TECHNICAL_E2EE_SETTING
+                    ]
+                    validate_snapshot(local)
+                    local_e2ee = True
+                elif remote_e2ee and not local_e2ee:
                     raise ValueError(
                         "Este computador ainda não usa a criptografia técnica. Atualize o CRAS Desktop e sincronize novamente."
                     )
-                if remote_e2ee and (
+                if remote_e2ee and peer_role == "assistant" and (
                     remote["settings"][TECHNICAL_E2EE_SETTING]["keyCheck"]
                     != local["settings"][TECHNICAL_E2EE_SETTING]["keyCheck"]
                 ):
@@ -3588,6 +3683,29 @@ class CRASRequestHandler(BaseHTTPRequestHandler):
                 logging.exception("Não foi possível configurar o backup automático.")
                 self.send_json(500, {"error": "Não foi possível configurar ou criar o backup automático."},
                                self.headers.get("Origin"))
+            return
+        if path == "/api/reset-technical-key":
+            if not self.is_local_app_request():
+                self.send_error(403)
+                return
+            origin = self.headers.get("Origin")
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > MAX_BODY_BYTES:
+                    raise ValueError("Tamanho de pedido inválido ou acima do limite.")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Pacote de redefinição inválido.")
+                revision = self.store.reset_technical_encryption(
+                    payload.get("keyConfig"),
+                    payload.get("actorRole"),
+                )
+                self.send_json(200, {"revision": revision}, origin)
+            except (ValueError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)}, origin)
+            except Exception:
+                logging.exception("Não foi possível redefinir a chave técnica.")
+                self.send_json(500, {"error": "Não foi possível redefinir a chave técnica."}, origin)
             return
         if path in ("/api/local-snapshot", "/api/accept-sync"):
             if not self.is_local_app_request():

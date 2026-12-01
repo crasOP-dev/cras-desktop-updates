@@ -1001,6 +1001,10 @@
                 document.getElementById("profile-inactivity-setting").hidden = role !== "admin";
                 document.getElementById("principal-backup-hint").hidden = role !== "admin";
                 document.getElementById("admin-operations-card").hidden = role !== "admin";
+                document.getElementById("technical-key-reset").hidden =
+                    role !== "admin" || !window.CRASDesktop || desktopNodeInfo?.centralServer !== true
+                    || !storageCache.has(STORAGE_TECHNICAL_E2EE);
+                document.getElementById("technical-key-reset-status").hidden = role !== "admin";
                 document.getElementById("central-server-role-setting").hidden =
                     !window.CRASDesktop || role !== "admin";
                 document.getElementById("add-route-form").hidden = isStaff;
@@ -2056,11 +2060,11 @@
                 return JSON.parse(new TextDecoder().decode(plaintext));
             }
 
-            async function requestTechnicalKey() {
+            async function requestTechnicalKey({ reset = false } = {}) {
                 if (!window.crypto?.subtle) {
                     throw new Error("Este dispositivo não oferece a criptografia necessária para abrir os registros técnicos.");
                 }
-                const config = storageCache.get(STORAGE_TECHNICAL_E2EE);
+                const config = reset ? null : storageCache.get(STORAGE_TECHNICAL_E2EE);
                 const overlay = document.getElementById("technical-key-overlay");
                 const form = document.getElementById("technical-key-form");
                 const input = document.getElementById("technical-key-input");
@@ -2074,13 +2078,22 @@
                 const submitButton = document.getElementById("technical-key-submit");
                 const cancelButton = document.getElementById("technical-key-cancel");
                 const copyButton = document.getElementById("technical-key-copy");
+                const title = document.getElementById("technical-key-title");
+                const help = document.getElementById("technical-key-help");
+                title.textContent = reset ? "Redefinir chave técnica" : "Desbloquear sigilo técnico";
+                help.textContent = reset
+                    ? "A chave perdida não pode ser recuperada. A redefinição apagará as anotações técnicas cifradas atuais. Gere uma chave nova e guarde-a offline."
+                    : "A chave protege as anotações técnicas neste dispositivo e durante a sincronização. Ela não é enviada nem salva pelo servidor. Somente Técnicas devem recebê-la.";
                 generateButton.hidden = Boolean(config);
                 generatedWrap.hidden = true;
                 generatedHint.hidden = true;
                 confirmWrap.hidden = Boolean(config);
                 confirmInput.checked = false;
                 input.value = "";
-                status.textContent = config
+                submitButton.textContent = config ? "Desbloquear" : reset ? "Redefinir chave" : "Ativar chave";
+                status.textContent = reset
+                    ? "Gere uma chave nova e guarde-a offline antes de confirmar a redefinição."
+                    : config
                     ? "Informe a chave offline fornecida pela Técnica responsável."
                     : "Gere a chave inicial e guarde-a offline antes de continuar.";
                 overlay.hidden = false;
@@ -2098,6 +2111,9 @@
                         overlay.hidden = true;
                         input.value = "";
                         generatedOutput.value = "";
+                        title.textContent = "Desbloquear sigilo técnico";
+                        help.textContent = "A chave protege as anotações técnicas neste dispositivo e durante a sincronização. Ela não é enviada nem salva pelo servidor. Somente Técnicas devem recebê-la.";
+                        submitButton.textContent = "Desbloquear";
                         resolve(result);
                     };
                     const onGenerate = () => {
@@ -2153,6 +2169,98 @@
                     cancelButton.addEventListener("click", onCancel);
                     copyButton.addEventListener("click", onCopy);
                 });
+            }
+
+            async function resetTechnicalKey() {
+                const status = document.getElementById("technical-key-reset-status");
+                if (activeUser?.role !== "admin"
+                    || !window.CRASDesktop
+                    || desktopNodeInfo?.centralServer !== true) {
+                    showToast("Redefina a chave somente como Admin no computador servidor central.", "error");
+                    return;
+                }
+                if (!storageCache.has(STORAGE_TECHNICAL_E2EE)) {
+                    showToast("A chave técnica ainda não está configurada neste servidor.", "error");
+                    return;
+                }
+                if (!window.confirm(
+                    "A chave antiga não pode ser recuperada. Esta ação apagará todas as anotações técnicas cifradas atuais neste servidor e nas bases de sincronização. Cópias de segurança antigas podem continuar contendo os dados cifrados. Deseja continuar?"
+                )) return;
+                const resetButton = document.getElementById("technical-key-reset");
+                resetButton.disabled = true;
+                status.hidden = false;
+                status.textContent = "Aguardando a geração e o armazenamento offline da nova chave…";
+                let newAccess = null;
+                let serverResetCompleted = false;
+                try {
+                    newAccess = await requestTechnicalKey({ reset: true });
+                    if (!newAccess) {
+                        status.textContent = "Redefinição cancelada.";
+                        return;
+                    }
+                    const response = await fetchPeer("/api/reset-technical-key", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            keyConfig: newAccess.config,
+                            actorRole: activeUser.role
+                        })
+                    }, 60000);
+                    const result = await response.json();
+                    if (!response.ok) {
+                        throw new Error(result.error || "Não foi possível redefinir a chave técnica.");
+                    }
+                    serverResetCompleted = true;
+                    const localRecords = await database.appointments.toArray();
+                    const clearedRecords = localRecords.map(record => {
+                        const cleared = {
+                            ...record,
+                            annotations: {
+                                ...getAppointmentAnnotations(record),
+                                assistencia: []
+                            }
+                        };
+                        delete cleared.technicalAnnotationsCiphertext;
+                        return cleared;
+                    });
+                    stampSyncAuthority(STORAGE_RECORDS, clearedRecords, activeUser.role);
+                    await database.transaction("rw", database.appointments, database.settings, async () => {
+                        await database.appointments.clear();
+                        if (clearedRecords.length) await database.appointments.bulkPut(clearedRecords);
+                        await database.settings.put({
+                            key: STORAGE_TECHNICAL_E2EE,
+                            value: newAccess.config
+                        });
+                    });
+                    appointments = clearedRecords;
+                    storageCache.set(STORAGE_RECORDS, clearedRecords);
+                    storageCache.set(STORAGE_TECHNICAL_E2EE, newAccess.config);
+                    technicalEncryptionKey = null;
+                    technicalPlaintextCache.clear();
+                    await redactStoredSyncBases(newAccess.config, true);
+                    const resetSnapshot = createSyncSnapshot();
+                    await rememberLocalNodeState(resetSnapshot, result.revision);
+                    renderAll();
+                    schedulePeerSync(activeUser.role);
+                    status.textContent =
+                        "Chave redefinida. As anotações cifradas antigas foram removidas do histórico ativo e das bases de sincronização. Guarde a nova chave offline; em cada posto remoto, entre como Admin e sincronize antes do próximo acesso de Técnica.";
+                    showToast("Chave técnica redefinida. Guarde a nova chave offline.");
+                } catch (error) {
+                    console.error("Não foi possível redefinir a chave técnica.", error);
+                    if (serverResetCompleted) {
+                        try {
+                            await refreshLocalNodeFromServer(true, false);
+                        } catch (refreshError) {
+                            console.error("Não foi possível atualizar este posto após a redefinição.", refreshError);
+                        }
+                        status.textContent =
+                            `Servidor redefinido, mas este posto não terminou a atualização local: ${error.message}. Atualize a página antes de continuar.`;
+                    } else {
+                        status.textContent = `Falha ao redefinir a chave técnica: ${error.message}`;
+                    }
+                } finally {
+                    resetButton.disabled = false;
+                }
             }
 
             async function deriveMobileAccessKey(password, info) {
@@ -2761,7 +2869,28 @@
                 return copy;
             }
 
-            async function redactStoredSyncBases() {
+            function removeTechnicalAnnotations(value, replacementConfig) {
+                if (Array.isArray(value)) {
+                    return value.map(item => removeTechnicalAnnotations(item, replacementConfig));
+                }
+                if (!value || typeof value !== "object") return value;
+                const copy = Object.fromEntries(
+                    Object.entries(value).map(([key, item]) =>
+                        [key, removeTechnicalAnnotations(item, replacementConfig)])
+                );
+                delete copy.technicalAnnotationsCiphertext;
+                if (copy.annotations && typeof copy.annotations === "object"
+                    && !Array.isArray(copy.annotations)) {
+                    copy.annotations.assistencia = [];
+                }
+                if (replacementConfig && copy.settings
+                    && typeof copy.settings === "object" && !Array.isArray(copy.settings)) {
+                    copy.settings[STORAGE_TECHNICAL_E2EE] = replacementConfig;
+                }
+                return copy;
+            }
+
+            async function redactStoredSyncBases(replacementConfig = null, clearEncrypted = false) {
                 const keys = [
                     STORAGE_SYNC_BASE,
                     STORAGE_PEER_SYNC_BASES,
@@ -2775,11 +2904,14 @@
                         : await database.settings.get(key);
                     if (!setting) continue;
                     const current = setting.value;
+                    const redact = value => clearEncrypted
+                        ? removeTechnicalAnnotations(value, replacementConfig)
+                        : removePlainTechnicalAnnotations(value);
                     const cleaned = key === STORAGE_PEER_SYNC_BASES
                         ? Object.fromEntries(Object.entries(current || {}).map(
-                            ([peerId, snapshot]) => [peerId, removePlainTechnicalAnnotations(snapshot)]
+                            ([peerId, snapshot]) => [peerId, redact(snapshot)]
                         ))
-                        : removePlainTechnicalAnnotations(current);
+                        : redact(current);
                     updates.push({ key, value: cleaned });
                     storageCache.set(key, cleaned);
                 }
@@ -10086,6 +10218,9 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             backupFile.addEventListener("change", async () => importBackup(backupFile.files[0]));
             const serverTransferFile = document.getElementById("server-transfer-file");
             const serverTransferStatus = document.getElementById("server-transfer-status");
+            document.getElementById("technical-key-reset").addEventListener("click", () => {
+                void resetTechnicalKey();
+            });
             document.getElementById("server-transfer-export").addEventListener("click", async event => {
                 const button = event.currentTarget;
                 button.disabled = true;

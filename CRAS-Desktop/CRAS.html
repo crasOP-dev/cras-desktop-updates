@@ -250,6 +250,8 @@
                             <button class="button-secondary" id="admin-operations-refresh" type="button">Atualizar e sincronizar</button>
                             <button class="button-secondary" id="server-transfer-export" type="button">Exportar pacote para trocar o servidor</button>
                             <button class="button-secondary" id="server-transfer-import" type="button">Restaurar pacote neste computador</button>
+                            <button class="button-secondary" id="technical-key-reset" type="button" hidden>Redefinir chave técnica perdida</button>
+                            <p class="hint" id="technical-key-reset-status" role="status" aria-live="polite" hidden></p>
                             <input class="file-input-hidden" id="server-transfer-file" type="file" accept=".sqlite3,application/vnd.sqlite3">
                             <p class="hint">Sincronize os outros postos antes de exportar. O pacote inclui o banco completo, inclusive credenciais e conversas. Guarde-o em mídia externa protegida. Na troca planejada, desative o servidor antigo depois de exportar. Em caso de falha, use uma cópia previamente exportada no novo computador; dados posteriores à cópia não estarão nela.</p>
                             <p class="hint" id="server-transfer-status" role="status" aria-live="polite"></p>

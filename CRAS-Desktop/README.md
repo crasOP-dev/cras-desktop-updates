@@ -115,8 +115,9 @@ O histórico profissional mostra apenas atendimentos atribuídos àquela conta.
 As anotações cadastrais continuam separadas das técnicas. As anotações técnicas
 usam criptografia ponta a ponta AES-GCM no cliente antes de serem salvas ou
 sincronizadas; o servidor central, o Admin e os perfis não técnicos recebem
-somente texto cifrado. Somente uma conta de Técnica com a chave do grupo pode
-abrir ou editar esse conteúdo.
+somente texto cifrado. Os demais perfis sincronizam sem precisar da chave
+técnica. Somente uma conta de Técnica com a chave do grupo pode abrir ou editar
+esse conteúdo.
 
 Atualize todos os postos e sincronize os dados pendentes antes da migração. A
 configuração inicial deve ser feita por uma Técnica no CRAS Desktop do notebook
@@ -126,8 +127,12 @@ custódia. A chave não é armazenada no aplicativo nem no servidor. Todas as
 Técnicas autorizadas precisam receber a chave por um canal presencial
 protegido; ela será solicitada novamente em cada sessão. Se todas as cópias
 offline forem perdidas, as anotações técnicas não poderão ser recuperadas.
-Qualquer pessoa que obtenha a chave poderá ler os registros cifrados; a versão
-atual não faz rotação nem revogação automática da chave.
+Qualquer pessoa que obtenha a chave poderá ler os registros cifrados. Se a chave
+for perdida, um Admin pode redefini-la no servidor central; isso apaga as
+anotações técnicas cifradas ativas e as bases de sincronização, sem recuperar o
+conteúdo antigo. Postos remotos devem sincronizar com uma conta não técnica antes
+do próximo acesso de Técnica para receber a nova configuração. Backups antigos
+podem continuar contendo cópias cifradas.
 
 Atualize todos os computadores e celulares antes de ativar a criptografia.
 Depois que a primeira Técnica sincronizar a migração, o servidor rejeitará

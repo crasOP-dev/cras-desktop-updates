@@ -245,6 +245,120 @@ class PeerStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ainda não usa a criptografia técnica"):
             self.store.sync("old-peer", "legacy-request", legacy_snapshot, {}, "assistant")
 
+    def test_nontechnical_snapshot_inherits_technical_encryption_configuration(self):
+        technical_snapshot = self.technical_e2ee_snapshot()
+        self.store.save_local_snapshot(
+            technical_snapshot,
+            self.store.get_revision(),
+            "assistant",
+        )
+        ordinary_snapshot = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {},
+        }
+
+        self.store.save_local_snapshot(
+            ordinary_snapshot,
+            self.store.get_revision(),
+            "caseworker",
+        )
+
+        saved = self.store.get_local_state()["snapshot"]
+        self.assertEqual(
+            saved["settings"][main.TECHNICAL_E2EE_SETTING],
+            technical_snapshot["settings"][main.TECHNICAL_E2EE_SETTING],
+        )
+
+    def test_nontechnical_peer_without_technical_config_can_sync(self):
+        technical_snapshot = self.technical_e2ee_snapshot()
+        self.store.save_local_snapshot(
+            technical_snapshot,
+            self.store.get_revision(),
+            "assistant",
+        )
+        ordinary_snapshot = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {},
+        }
+
+        result = self.store.sync(
+            "ordinary-peer",
+            "first-sync",
+            ordinary_snapshot,
+            {},
+            "caseworker",
+        )
+
+        self.assertEqual(
+            result["snapshot"]["settings"][main.TECHNICAL_E2EE_SETTING],
+            technical_snapshot["settings"][main.TECHNICAL_E2EE_SETTING],
+        )
+        self.assertEqual(
+            result["snapshot"]["appointments"][0]["technicalAnnotationsCiphertext"],
+            technical_snapshot["appointments"][0]["technicalAnnotationsCiphertext"],
+        )
+
+    def test_admin_can_reset_technical_key_and_stale_peer_cannot_restore_old_notes(self):
+        self.store.set_central_server(True)
+        old_snapshot = self.technical_e2ee_snapshot()
+        self.store.save_local_snapshot(old_snapshot, self.store.get_revision(), "assistant")
+        self.store.sync("peer-1", "initial-sync", old_snapshot, {}, "assistant")
+        new_key_check = {
+            "version": 1,
+            "nonce": base64.b64encode(b"\x06" * 12).decode("ascii"),
+            "ciphertext": base64.b64encode(b"\x07" * 16).decode("ascii"),
+        }
+        new_config = {"version": 1, "keyCheck": new_key_check}
+
+        self.store.reset_technical_encryption(new_config, "admin")
+
+        reset_snapshot = self.store.get_local_state()["snapshot"]
+        self.assertEqual(
+            reset_snapshot["settings"][main.TECHNICAL_E2EE_SETTING],
+            new_config,
+        )
+        self.assertNotIn(
+            "technicalAnnotationsCiphertext",
+            reset_snapshot["appointments"][0],
+        )
+        with closing(self.store.connect()) as db:
+            peer_payload = db.execute(
+                "SELECT payload FROM peer_bases WHERE peer_id = ?",
+                ("peer-1",),
+            ).fetchone()[0]
+        self.assertNotIn("technicalAnnotationsCiphertext", peer_payload)
+
+        stale_peer_result = self.store.sync(
+            "peer-1",
+            "stale-peer-sync",
+            old_snapshot,
+            {},
+            "caseworker",
+        )
+        self.assertEqual(
+            stale_peer_result["snapshot"]["settings"][main.TECHNICAL_E2EE_SETTING],
+            new_config,
+        )
+        self.assertNotIn(
+            "technicalAnnotationsCiphertext",
+            stale_peer_result["snapshot"]["appointments"][0],
+        )
+
+    def test_technical_key_reset_requires_admin_on_central_server(self):
+        key_config = self.technical_e2ee_snapshot()["settings"][
+            main.TECHNICAL_E2EE_SETTING
+        ]
+
+        with self.assertRaisesRegex(ValueError, "Somente uma conta Admin"):
+            self.store.reset_technical_encryption(key_config, "assistant")
+
+        with self.assertRaisesRegex(ValueError, "servidor central"):
+            self.store.reset_technical_encryption(key_config, "admin")
+
     def test_technical_e2ee_migration_replaces_plaintext_server_and_peer_bases(self):
         technical_entry = {
             "id": "note-1",
@@ -2012,7 +2126,7 @@ class LocalAppRequestTests(unittest.TestCase):
 
         handler.do_GET()
 
-        self.assertIn(b"cras-mobile-shell-v6", handler.wfile.getvalue())
+        self.assertIn(b"cras-mobile-shell-v7", handler.wfile.getvalue())
         self.assertIn(b'"/CRAS.css"', handler.wfile.getvalue())
         self.assertIn(b'"/CRAS.js"', handler.wfile.getvalue())
         handler.send_header.assert_any_call("Content-Type", "application/javascript; charset=utf-8")
