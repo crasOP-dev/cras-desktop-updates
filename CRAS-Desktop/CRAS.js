@@ -8793,7 +8793,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 document.body.appendChild(link);
                 link.click();
                 link.remove();
-                URL.revokeObjectURL(url);
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
                 document.getElementById("export-menu").hidden = true;
                 document.getElementById("export-toggle").setAttribute("aria-expanded", "false");
                 showToast(`${records.length} ${records.length === 1 ? "atendimento exportado" : "atendimentos exportados"}.`);

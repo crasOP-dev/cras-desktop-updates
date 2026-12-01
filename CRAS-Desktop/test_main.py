@@ -2126,7 +2126,7 @@ class LocalAppRequestTests(unittest.TestCase):
 
         handler.do_GET()
 
-        self.assertIn(b"cras-mobile-shell-v8", handler.wfile.getvalue())
+        self.assertIn(b"cras-mobile-shell-v9", handler.wfile.getvalue())
         self.assertIn(b'"/CRAS.css"', handler.wfile.getvalue())
         self.assertIn(b'"/CRAS.js"', handler.wfile.getvalue())
         handler.send_header.assert_any_call("Content-Type", "application/javascript; charset=utf-8")
