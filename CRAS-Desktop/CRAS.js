@@ -2582,6 +2582,7 @@
                 }
                 if (localNodeRefreshInProgress) return;
                 localNodeRefreshInProgress = true;
+                let mergedSnapshotToPersist = null;
                 try {
                     const infoResponse = await fetchPeer("/api/info", { cache: "no-store" });
                     if (!infoResponse.ok) throw new Error("Não foi possível consultar o estado local.");
@@ -2599,7 +2600,7 @@
                     await rememberPeerSettings(state.peerSettings);
                     await rememberLocalNodeState(state.snapshot, state.revision);
                     if (persistMerged && !syncValuesEqual(snapshotToApply, state.snapshot)) {
-                        await persistLocalSnapshotToServer(snapshotToApply, activeUser?.role);
+                        mergedSnapshotToPersist = snapshotToApply;
                     }
                 } catch (error) {
                     console.error("Não foi possível atualizar o estado local sincronizado.", error);
@@ -2607,6 +2608,15 @@
                     if (force) throw error;
                 } finally {
                     localNodeRefreshInProgress = false;
+                }
+                if (mergedSnapshotToPersist) {
+                    try {
+                        await persistLocalSnapshotToServer(mergedSnapshotToPersist, activeUser?.role);
+                    } catch (error) {
+                        console.error("Não foi possível salvar a mesclagem local sincronizada.", error);
+                        showSyncStatus(`Há dados locais que não puderam ser sincronizados: ${error.message}`, 10000);
+                        if (force) throw error;
+                    }
                 }
             }
 
