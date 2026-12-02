@@ -1,21 +1,24 @@
 # CRAS Desktop
 
 Este repositório público é usado para distribuir atualizações do CRAS Desktop
-por meio de GitHub Releases. O aplicativo instalado consulta a versão mais
-recente ao iniciar, pede confirmação e substitui somente o executável. Os dados
-locais dos computadores não são enviados nem modificados pela atualização.
+por meio de GitHub Releases. O aplicativo instalado verifica a versão ao
+iniciar e avisa quando há uma atualização. A instalação aguarda operações em
+andamento, substitui somente o executável e reabre o sistema automaticamente.
+Se o aviso não for respondido em 3 minutos, a atualização começa sozinha; também
+é possível adiá-la por 10 minutos.
 
-## Novidades da v2.1.2
+## Perfis familiares e filas
 
 - Iniciar atendimento técnico pela fila abre um espaço próprio com os dados da
   pessoa, o perfil familiar e seus integrantes. A técnica pode transferir a
   pessoa para outro perfil ou incluir integrantes.
-- As anotações ficam abaixo dos dados familiares, com texto longo, temas como
-  alimentação e acompanhamento, e um campo livre para outro tema. Os novos
-  metadados permanecem protegidos pela criptografia técnica existente.
-- Corrigido o salvamento do registro manual: a função que grava o atendimento
-  e a pessoa agora está acessível ao formulário, permitindo persistir os dados
-  antes da sincronização com o servidor.
+- Cada atendimento cria ou localiza automaticamente o perfil familiar da
+  pessoa. O ID numérico é exibido na fila e reutiliza o menor número livre
+  quando um perfil deixa de existir.
+- A Recepção pode incluir uma observação opcional, visível apenas para quem
+  está designado para receber aquele atendimento.
+- O acompanhamento ocorre pelas filas de Cadastro Único e Atendimento
+  Técnico; a tela de anotações foi removida.
 
 ## Sincronização e perfis
 
@@ -28,27 +31,17 @@ Para evitar perda de campos que uma versão antiga desconhece, todos os
 dispositivos precisam estar na mesma versão; clientes sem versão compatível
 são recusados com uma mensagem para atualizar.
 Se a sincronização automática não localizar o servidor central ou faltar a
-credencial individual do usuário, o aplicativo agora informa o motivo no
+credencial de sincronização do usuário, o aplicativo agora informa o motivo no
 status de sincronização e em **Configurações → Servidor central**. Confirme
 também que os computadores estão na mesma rede local e que o servidor central
 está ativo.
 
-Cada usuário cria uma senha individual no primeiro acesso (mínimo de 8
-caracteres); o sistema guarda apenas um hash com salt e sincroniza a credencial
-com a lista de usuários. O primeiro cadastro é feito pela própria pessoa ao
-selecionar o nome, sem validação externa de identidade: em um computador
-compartilhado, alguém poderia cadastrar a senha no lugar de outra pessoa.
-Confirme a identidade durante o primeiro acesso.
-O hash individual também autentica as solicitações de sincronização e chat ao
-servidor central; o código compartilhado de pareamento não é mais utilizado.
-Se um PC pedir uma senha que já existe no servidor, informe a senha já
-cadastrada. Se a tela estiver no modo de criação, escolha **Já tenho senha no
-servidor**; só use **Primeiro acesso? Criar senha neste PC** quando o usuário
-ainda não tiver senha no servidor. Se o PC entrar automaticamente, acesse
-**Configurações → Trocar usuário** para abrir a tela de login. A recuperação
-valida a senha no servidor e restaura a credencial local sem alterar a senha
-central.
-
+Somente administradores usam senha para entrar; a senha de administrador deve
+ter no mínimo 4 caracteres. Os demais usuários entram selecionando seu nome e
+sua função, sem senha local. As credenciais criptográficas necessárias para
+sincronização e chat continuam sendo preservadas e usadas nos bastidores; a
+autenticação do servidor central não foi alterada. Novos usuários recebem uma
+credencial de sincronização aleatória, sem senha conhecida ou solicitada.
 Na tela de entrada, marque **Lembrar este usuário e pular o login neste
 dispositivo** para abrir automaticamente essa conta nos próximos inícios. Isso
 também se aplica ao Admin; use somente em um dispositivo de acesso controlado.
@@ -71,10 +64,12 @@ própria pasta à fila.
 
 ### Perfis familiares e senhas
 
-Cada perfil familiar recebe um ID numérico sequencial; não há ID individual
-visível por pessoa. O histórico de atendimentos pode ser vinculado ao perfil,
-que reúne seus integrantes e responsável. Durante um atendimento técnico
-iniciado, a técnica pode usar **Adicionar ao perfil familiar** na fila.
+Cada perfil familiar recebe automaticamente um ID numérico. Novas pessoas
+recebem o menor ID ainda livre; quando alguém é transferido para outro perfil,
+o ID do perfil que ficou vazio pode ser reutilizado no próximo cadastro. A
+fila mostra esse ID junto à pasta. O perfil reúne os integrantes e seu
+responsável. Durante um atendimento técnico iniciado, a técnica pode usar
+**Adicionar ao perfil familiar** na fila.
 
 A gestão de perfis permite adicionar, transferir e remover integrantes. Ao
 remover alguém, a equipe escolhe entre criar um novo perfil, transferir para
@@ -89,9 +84,9 @@ Recepção e ao Estagiário. **Manter assim** conserva o perfil pendente;
 como fantasmas. Perfis e prazo são sincronizados e incluídos nos backups; as
 telas são responsivas para celulares e tablets.
 
-Somente **adm.dev** pode alterar senhas pela Gestão de usuários. A troca exige
-a senha atual do administrador, validação no servidor central e uma nova senha
-de 8 a 128 caracteres.
+Somente **adm.dev** pode alterar senhas de administradores pela Gestão de
+usuários. A troca exige a senha atual do administrador, validação no servidor
+central e uma nova senha de 4 a 128 caracteres.
 
 O chat também está disponível no celular em tela cheia, com avisos gerais,
 conversas individuais, histórico paginado, emojis, imagens/GIFs e vínculo de
@@ -103,47 +98,26 @@ aquele celular nas próximas aberturas. Bloqueie o aparelho e não compartilhe o
 perfil do navegador. Limpar os dados do navegador ou trocar/desativar o código
 exigirá uma nova validação; o login individual do usuário continua separado.
 
-### Pessoas, atendimentos manuais e anotações
+### Pessoas e atendimentos manuais
 
-O ID sequencial identifica o perfil familiar, não cada pessoa. Atendimentos
-antigos podem ser associados manualmente a um perfil pela linha do tempo.
+Atendimentos antigos sem perfil recebem um perfil automaticamente quando o
+usuário entra no sistema. Atendimentos novos localizam o perfil pelo CPF ou
+criam outro quando a pessoa ainda não estiver cadastrada. Registros históricos
+sem nome também recebem um perfil e ID próprios; o perfil os identifica como
+**Atendimento sem identificação**, sem inventar dados pessoais.
 
-Técnicas e Cadastradoras podem registrar manualmente atendimentos concluídos.
+Endereço e número são informados em um único campo: a primeira vírgula separa o
+endereço do número; o restante pode incluir complemento, por exemplo
+`Rua A, 12, fundos`. O campo continua opcional. Nacionalidade é obrigatória no
+atendimento; **Brasileiro** aparece primeiro, e Enter seleciona a primeira
+opção visível na pesquisa.
+
+Somente Cadastradoras podem registrar manualmente atendimentos concluídos.
 Esses registros são gravados primeiro no dispositivo da profissional e
 sincronizados com o servidor quando houver conexão; não entram nas filas do dia.
-O histórico profissional mostra apenas atendimentos atribuídos àquela conta.
-As anotações cadastrais continuam separadas das técnicas. As anotações técnicas
-usam criptografia ponta a ponta AES-GCM no cliente antes de serem salvas ou
-sincronizadas; o servidor central, o Admin e os perfis não técnicos recebem
-somente texto cifrado. Os demais perfis sincronizam sem precisar da chave
-técnica. Somente uma conta de Técnica com a chave do grupo pode abrir ou editar
-esse conteúdo.
-
-Atualize todos os postos e sincronize os dados pendentes antes da migração. A
-configuração inicial deve ser feita por uma Técnica no CRAS Desktop do notebook
-servidor central. Na primeira entrada após a atualização, ela deve gerar uma
-chave aleatória, anotá-la ou guardá-la em mídia offline protegida e confirmar a
-custódia. A chave não é armazenada no aplicativo nem no servidor. Todas as
-Técnicas autorizadas precisam receber a chave por um canal presencial
-protegido; ela será solicitada novamente em cada sessão. Se todas as cópias
-offline forem perdidas, as anotações técnicas não poderão ser recuperadas.
-Qualquer pessoa que obtenha a chave poderá ler os registros cifrados. Se a chave
-for perdida, um Admin pode redefini-la no servidor central; isso apaga as
-anotações técnicas cifradas ativas e as bases de sincronização, sem recuperar o
-conteúdo antigo. Postos remotos devem sincronizar com uma conta não técnica antes
-do próximo acesso de Técnica para receber a nova configuração. Backups antigos
-podem continuar contendo cópias cifradas.
-
-Atualize todos os computadores e celulares antes de ativar a criptografia.
-Depois que a primeira Técnica sincronizar a migração, o servidor rejeitará
-clientes antigos que tentem enviar anotações técnicas em texto legível. Não
-reconecte versões antigas. A migração protege os dados ativos e os novos
-backups/exportações de anotações técnicas, mas não apaga cópias legadas: JSONs,
-backups, transferências e mídias externas criados antes da migração ainda podem
-conter texto legível. Proteja-os separadamente e use BitLocker nos dispositivos.
-Os demais dados pessoais do sistema continuam exigindo proteção de acesso e de
-dispositivo; a criptografia ponta a ponta descrita aqui cobre somente anotações
-técnicas.
+As anotações de versões anteriores não são mais exibidas nem editáveis. Dados
+antigos ainda presentes em backups ou no servidor são mantidos apenas para
+compatibilidade e não fazem parte do fluxo atual de atendimento.
 
 ## Servidor central e operação offline
 
@@ -254,9 +228,8 @@ histórico, encaminhamentos, usuários e dados do PAA em
 `.json.gz` pode ser selecionado diretamente em **Exportação → Importar backup**;
 antes de confirmar, o aplicativo apresenta a quantidade de atendimentos, itens
 do PAA, encaminhamentos e usuários que serão mesclados aos registros locais.
-Os backups JSON e automáticos também preservam pessoas, IDs numéricos e
-anotações por categoria profissional. As contas incluem hashes de senha com
-salt; proteja os backups adequadamente.
+Os backups JSON e automáticos também preservam pessoas e IDs numéricos. As
+contas incluem hashes de senha com salt; proteja os backups adequadamente.
 
 O histórico continua completo e independente do preenchimento automático do
 formulário. Cada encaminhamento é exibido em uma linha própria; **Excluir
@@ -270,12 +243,20 @@ Apps Script e o token de acesso, e conecte. O URL fica salvo nas configurações
 o token é validado e mantido apenas enquanto o aplicativo estiver aberto. Depois,
 use **Enviar pendentes ao Google** na aba PAA. Novos registros e alterações
 também são enviados automaticamente enquanto houver conexão ativa.
+O mês de participação é escolhido manualmente entre os quatro meses seguintes;
+o sistema não avança a seleção automaticamente.
 
 ## Relatórios
 
-No histórico, monte uma tabela personalizada informando o período, o técnico
-e as colunas desejadas. A tabela pode ser recolhida pelo próprio título do
-painel e exportada em `.ods`, formato compatível com LibreOffice Calc e Excel.
+No histórico, clique no cabeçalho de uma coluna para pesquisar nela e ordenar
+os resultados. Filtros de colunas diferentes são combinados e a última coluna
+escolhida recebe prioridade na ordenação.
+
+Monte uma tabela personalizada informando o período e, opcionalmente, atendente,
+tipo de encaminhamento, nome e ID do perfil. Desmarque uma coluna na prévia para
+retirá-la da tabela e da exportação `.ods`, compatível com LibreOffice Calc e
+Excel. A exportação por dia, mês ou histórico completo também inclui o ID do
+perfil.
 
 ## Recursos de qualidade de vida
 
@@ -298,7 +279,8 @@ O botão **Personalizar painel** permite escolher quais ações, indicadores e
 filas aparecem e alterar sua ordem. A configuração é salva localmente por
 usuário e dispositivo, sem sincronização com o servidor; **Restaurar padrão**
 reaplica todos os itens. A disponibilidade de cada fila ainda respeita as
-permissões do perfil.
+permissões do perfil. O tutorial, aberto pelo botão de ajuda, explica as tarefas
+de cada função, a personalização, a solução de falhas comuns e as atualizações.
 
 As filas destacam o tempo aguardado ou em atendimento, priorizam os registros
 mais antigos e mostram quando o tempo de aviso foi ultrapassado. O resumo do
@@ -313,13 +295,18 @@ solicita uma sincronização imediata com o servidor central.
 ## Atualizações
 
 O atualizador verifica o GitHub ao abrir o executável e valida os downloads
-com SHA-256. Só oferece uma versão publicada mais nova que a instalada e pede
-confirmação antes de baixar e instalar. A conexão HTTPS usa o repositório de
-certificados confiáveis do Windows para respeitar certificados corporativos
-instalados no sistema. Se a troca do executável falhar, consulte
+com SHA-256. Ao detectar uma nova versão, oferece **Atualizar** ou **Atualizar
+daqui a 10 minutos**; sem resposta por 3 minutos, inicia automaticamente. A
+instalação espera o término das operações em andamento, substitui somente o
+executável e reabre o sistema. A conexão HTTPS usa o repositório de certificados
+confiáveis do Windows para respeitar certificados corporativos instalados no
+sistema. Se a troca do executável falhar, consulte
 `%LOCALAPPDATA%\CRAS-Desktop\update.log`. A correção do instalador precisa ser
 publicada em uma nova release; computadores cuja atualização anterior falhou
 podem precisar instalar essa primeira versão corrigida manualmente: feche o
 aplicativo, substitua o executável existente pelo arquivo oficial mantendo o
-nome e a pasta, e então abra-o novamente. O aplicativo não copia nem renomeia
-mais a si próprio durante a inicialização.
+nome e a pasta, e então abra-o novamente.
+
+O ícone do executável Windows usa `app-icon.ico`, com os mesmos desenhos e
+cores de `app-icon.svg`; atualize os dois arquivos quando a identidade visual
+mudar.

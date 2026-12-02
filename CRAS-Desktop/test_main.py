@@ -81,6 +81,11 @@ class VersionTests(unittest.TestCase):
             script = script_path.read_text(encoding="utf-8-sig")
             self.assertIn("[System.IO.File]::Replace($staged, $target, $backup)", script)
             self.assertIn("Move-Item -LiteralPath $staged -Destination $target", script)
+            self.assertIn(
+                "Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru",
+                script,
+            )
+            self.assertIn("Nova versão iniciada (PID", script)
             self.assertIn("A versão anterior foi restaurada.", script)
             self.assertIn(str(directory / "update.log"), script)
             self.assertEqual(mocked_popen.call_args.args[0][-1], str(script_path))
@@ -181,6 +186,28 @@ class PeerStoreTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_reception_observation_is_bounded_text(self):
+        snapshot = {
+            "appointments": [{
+                "id": "appointment-1",
+                "receptionObservation": "Documentos pendentes.",
+            }],
+            "people": [],
+            "paaRecords": [],
+            "settings": {},
+        }
+
+        observation = main.validate_snapshot(snapshot)["appointments"][0]["receptionObservation"]
+        self.assertEqual(observation, "Documentos pendentes.")
+
+        snapshot["appointments"][0]["receptionObservation"] = "x" * 1001
+        with self.assertRaisesRegex(ValueError, "observação da recepção"):
+            main.validate_snapshot(snapshot)
+
+        snapshot["appointments"][0]["receptionObservation"] = None
+        with self.assertRaisesRegex(ValueError, "observação da recepção"):
+            main.validate_snapshot(snapshot)
 
     @staticmethod
     def technical_e2ee_snapshot(ciphertext=None):

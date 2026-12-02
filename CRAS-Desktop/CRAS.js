@@ -202,7 +202,7 @@
                 { name: "Daiane", color: "#9a6e8e" }
             ];
             const DEFAULT_ROUTES = ["Cadastro Único", "Atendimento Técnico", "Informação"];
-            const DEFAULT_NATIONALITIES = ["Venezuelano", "Uruguaio", "Argentino"];
+            const DEFAULT_NATIONALITIES = ["Brasileiro", "Venezuelano", "Uruguaio", "Argentino"];
             const DASHBOARD_LAYOUT_VERSION = 1;
             const DASHBOARD_WIDGETS = [
                 { id: "quick-actions", label: "Ações rápidas" },
@@ -233,12 +233,12 @@
             const addressInput = document.getElementById("endereco");
             const numberInput = document.getElementById("numero");
             const appointmentDateInput = document.getElementById("appointment-date");
+            const receptionObservationInput = document.getElementById("reception-observation");
+            const receptionObservationWrap = document.getElementById("reception-observation-wrap");
             const routeValue = document.getElementById("route-value");
             const routeOptions = document.getElementById("route-options");
             const routeCarousel = document.getElementById("route-carousel");
             const routeTrigger = document.getElementById("route-trigger");
-            const routeSearchInput = document.getElementById("route-search");
-            const routeSearchEmpty = document.getElementById("route-search-empty");
             const routeCurrent = document.getElementById("route-current");
             const nationalityValue = document.getElementById("nationality-value");
             const nationalityOptions = document.getElementById("nationality-options");
@@ -250,14 +250,11 @@
             const formStatus = document.getElementById("form-status");
             const historyBody = document.getElementById("history-body");
             const emptyState = document.getElementById("empty-state");
-            const staffHistoryPanel = document.getElementById("staff-history-panel");
-            const staffHistorySearch = document.getElementById("staff-history-search");
-            const staffHistoryList = document.getElementById("staff-history-list");
-            const staffHistoryCount = document.getElementById("staff-history-count");
-            const staffHistoryEmpty = document.getElementById("staff-history-empty");
-            const staffHistoryPagination = document.getElementById("staff-history-pagination");
             let historyPage = 0;
-            let staffHistoryPage = 0;
+            let historyColumnFilters = {};
+            let historySortDirections = {};
+            let historySortPriority = [];
+            let historyActiveColumn = "";
             const chatMessagesElement = document.getElementById("chat-messages");
             let chatMessages = [];
             let chatPerson = null;
@@ -276,14 +273,6 @@
             const deleteConfirmMessage = document.getElementById("delete-confirm-message");
             const deleteConfirmCancel = document.getElementById("delete-confirm-cancel");
             const deleteConfirmSubmit = document.getElementById("delete-confirm-submit");
-            const appointmentAnnotationsOverlay = document.getElementById("appointment-annotations-overlay");
-            const appointmentAnnotationsForm = document.getElementById("appointment-annotations-form");
-            const appointmentAnnotationsTitle = document.getElementById("appointment-annotations-title");
-            const appointmentAnnotationsRecord = document.getElementById("appointment-annotations-record");
-            const appointmentAnnotationsCategories = document.getElementById("appointment-annotations-categories");
-            const appointmentAnnotationsStatus = document.getElementById("appointment-annotations-status");
-            const appointmentAnnotationsCancel = document.getElementById("appointment-annotations-cancel");
-            const appointmentAnnotationsSave = document.getElementById("appointment-annotations-save");
             const autocompleteOverlay = document.getElementById("history-autocomplete-overlay");
             const autocompleteTitle = document.getElementById("history-autocomplete-title");
             const autocompleteMessage = document.getElementById("history-autocomplete-message");
@@ -358,8 +347,6 @@
             let pendingDeathProfileId = null;
             let pendingDeleteServiceId = null;
             let deleteConfirmTrigger = null;
-            let appointmentAnnotationsRecordId = null;
-            let appointmentAnnotationsTrigger = null;
             let pendingAutocompletePeople = [];
             let autocompleteTrigger = null;
             let observedDayKey = "";
@@ -370,6 +357,7 @@
             let queuePromptReturnFocus = null;
             let queueTimerRunning = false;
             let lastFormActivityAt = 0;
+            let lastUserActivityAt = Date.now();
             const storageCache = new Map();
             const database = new Dexie("cras-ouro-preto");
             database.version(1).stores({
@@ -781,6 +769,10 @@
             nationalities = nationalities.filter(value => typeof value === "string" && value.trim().length <= 60)
                 .map(value => value.trim())
                 .filter((value, index, values) => values.findIndex(item => item.toLocaleLowerCase("pt-BR") === value.toLocaleLowerCase("pt-BR")) === index);
+            nationalities = [
+                "Brasileiro",
+                ...nationalities.filter(value => value.toLocaleLowerCase("pt-BR") !== "brasileiro")
+            ];
             const savedPreferences = readStorage(STORAGE_PREFERENCES, {});
             let preferences = { ...DEFAULT_PREFERENCES, ...savedPreferences };
             const hadLegacyDesktopServerSettings = window.CRASDesktop
@@ -808,6 +800,7 @@
             }
             let syncInProgress = false;
             let syncStartupInProgress = false;
+            let paaSyncInProgress = false;
             let syncStatusTimer = null;
             let syncChangeTimer = null;
             let activationSyncTimer = null;
@@ -993,18 +986,16 @@
                 const role = activeUser?.role || "";
                 document.body.dataset.userRole = role;
                 const isStaff = role === "assistant" || role === "caseworker";
+                const canRegisterManual = role === "caseworker";
                 const mobileIntern = mobileClient && role === "intern";
-                staffHistoryPanel.hidden = !isStaff;
+                receptionObservationWrap.hidden = role !== "reception";
                 queuesTab.hidden = !isStaff && !hostedAppsScript && !mobileIntern;
+                attendanceTab.hidden = isStaff;
                 pendingProfilesTab.hidden = !["reception", "intern"].includes(role);
                 document.getElementById("principal-computer-setting").hidden = role !== "admin";
                 document.getElementById("profile-inactivity-setting").hidden = role !== "admin";
                 document.getElementById("principal-backup-hint").hidden = role !== "admin";
                 document.getElementById("admin-operations-card").hidden = role !== "admin";
-                document.getElementById("technical-key-reset").hidden =
-                    role !== "admin" || !window.CRASDesktop || desktopNodeInfo?.centralServer !== true
-                    || !storageCache.has(STORAGE_TECHNICAL_E2EE);
-                document.getElementById("technical-key-reset-status").hidden = role !== "admin";
                 document.getElementById("central-server-role-setting").hidden =
                     !window.CRASDesktop || role !== "admin";
                 document.getElementById("add-route-form").hidden = isStaff;
@@ -1025,11 +1016,13 @@
                     if (queueDashboards && queueDashboards.parentElement !== queuesPanel) {
                         queuePanelContentElement.appendChild(queueDashboards);
                     }
-                    if (isStaff) {
+                    if (canRegisterManual) {
                         queuePanelContentElement.insertBefore(appointmentPrimaryColumn, queuePanelContentElement.firstChild);
                         formTitle.textContent = "Registrar atendimento manual";
                         document.getElementById("appointment-form-note").textContent =
                             "O registro será salvo neste computador como atendimento concluído e sincronizado com o servidor quando houver conexão.";
+                    } else if (appointmentPrimaryColumn.parentElement !== appointmentWorkspace) {
+                        appointmentWorkspace.insertBefore(appointmentPrimaryColumn, appointmentWorkspace.firstChild);
                     }
                     attendancePanel.hidden = isStaff;
                     selectMainTab("queues");
@@ -1102,6 +1095,14 @@
                 };
             }
 
+            async function createOpaqueSyncCredential() {
+                const opaquePassword = Array.from(
+                    window.crypto.getRandomValues(new Uint8Array(32)),
+                    byte => byte.toString(16).padStart(2, "0")
+                ).join("");
+                return createUserPasswordCredential(opaquePassword);
+            }
+
             function renderLoginUsers() {
                 const loginName = document.getElementById("login-user");
                 const rememberedUser = users.find(user => user.id === rememberedUserId);
@@ -1125,22 +1126,25 @@
                 const confirmWrap = document.getElementById("login-password-confirm-wrap");
                 const passwordInput = document.getElementById("login-password");
                 const confirmInput = document.getElementById("login-password-confirm");
-                const needsPasswordSetup = Boolean(selectedUser && !selectedUser.passwordCredential);
+                const requiresPassword = selectedUser?.role === "admin";
+                const needsPasswordSetup = Boolean(requiresPassword && !selectedUser.passwordCredential);
                 const serverPasswordToggle = document.getElementById("login-server-password-toggle");
                 if (!selectedUser) loginServerPasswordMode = false;
-                const useServerPassword = Boolean(selectedUser && loginServerPasswordMode);
-                passwordWrap.hidden = !selectedUser;
+                const useServerPassword = Boolean(requiresPassword && loginServerPasswordMode);
+                passwordWrap.hidden = !requiresPassword;
                 confirmWrap.hidden = !needsPasswordSetup || useServerPassword;
-                passwordInput.required = Boolean(selectedUser);
+                passwordInput.required = requiresPassword;
                 confirmInput.required = needsPasswordSetup && !useServerPassword;
+                passwordInput.minLength = requiresPassword ? 4 : 0;
+                confirmInput.minLength = requiresPassword ? 4 : 0;
                 passwordInput.autocomplete = needsPasswordSetup && !useServerPassword
                     ? "new-password" : "current-password";
                 document.getElementById("login-password-label").textContent = useServerPassword
                     ? "Senha cadastrada no servidor"
                     : needsPasswordSetup
-                    ? "Crie sua senha (mínimo 8 caracteres)"
+                    ? "Crie sua senha (mínimo 4 caracteres)"
                     : "Senha individual";
-                serverPasswordToggle.hidden = !selectedUser || !window.CRASDesktop;
+                serverPasswordToggle.hidden = !requiresPassword || !window.CRASDesktop;
                 serverPasswordToggle.textContent = useServerPassword
                     ? "Primeiro acesso? Criar senha neste PC"
                     : "Já tenho senha no servidor";
@@ -1151,8 +1155,6 @@
                 activeUser = null;
                 appointments = lockTechnicalAnnotations(appointments);
                 storageCache.set(STORAGE_RECORDS, appointments);
-                appointmentAnnotationsOverlay.hidden = true;
-                appointmentAnnotationsCategories.innerHTML = "";
                 dashboardLayout = createDefaultDashboardLayout();
                 loginServerPasswordMode = false;
                 document.body.removeAttribute("data-user-role");
@@ -1164,7 +1166,8 @@
                 if (preferredUser) {
                     document.getElementById("login-user").value = preferredUser.name;
                     document.getElementById("login-role").value = preferredUser.role;
-                    loginServerPasswordMode = !preferredUser.passwordCredential && Boolean(window.CRASDesktop);
+                    loginServerPasswordMode = preferredUser.role === "admin"
+                        && !preferredUser.passwordCredential && Boolean(window.CRASDesktop);
                 }
                 document.getElementById("user-login").hidden = false;
                 document.getElementById("login-user").focus();
@@ -1189,39 +1192,6 @@
             }
 
             async function activateUser(selectedUser, animate = false) {
-                let technicalAccess = null;
-                if (selectedUser.role === "assistant") {
-                    if (!storageCache.has(STORAGE_TECHNICAL_E2EE)) {
-                        if (!window.CRASDesktop || desktopNodeInfo?.centralServer !== true) {
-                            showToast("A configuração inicial da chave deve ser feita por uma Técnica no computador servidor central.", "error");
-                            return false;
-                        }
-                        try {
-                            appointments = await database.appointments.toArray();
-                            storageCache.set(STORAGE_RECORDS, appointments);
-                            await refreshLocalNodeFromServer(true, false);
-                        } catch (error) {
-                            appointments = lockTechnicalAnnotations(appointments);
-                            storageCache.set(STORAGE_RECORDS, appointments);
-                            showToast(`Não foi possível atualizar os dados antes da migração: ${error.message}`, "error");
-                            return false;
-                        }
-                    }
-                    try {
-                        technicalAccess = await requestTechnicalKey();
-                    } catch (error) {
-                        appointments = lockTechnicalAnnotations(appointments);
-                        storageCache.set(STORAGE_RECORDS, appointments);
-                        showToast(error.message || "Não foi possível desbloquear os registros técnicos.", "error");
-                        return false;
-                    }
-                    if (!technicalAccess) {
-                        appointments = lockTechnicalAnnotations(appointments);
-                        storageCache.set(STORAGE_RECORDS, appointments);
-                        return false;
-                    }
-                    technicalEncryptionKey = technicalAccess.key;
-                }
                 const rememberUserSession = document.getElementById("remember-user-session").checked;
                 await database.transaction("rw", database.settings, async () => {
                     await database.settings.put({
@@ -1244,34 +1214,15 @@
                     color: selectedUser.color,
                     canAttendTechnical: selectedUser.canAttendTechnical === true
                 };
-                if (technicalAccess) {
-                    try {
-                        const localRecords = await database.appointments.toArray();
-                        appointments = localRecords;
-                        storageCache.set(STORAGE_RECORDS, localRecords);
-                        if (!storageCache.has(STORAGE_TECHNICAL_E2EE)) {
-                            storageCache.set(STORAGE_TECHNICAL_E2EE, technicalAccess.config);
-                            if (!await saveStorage(STORAGE_RECORDS, appointments)
-                                || !await saveStorage(STORAGE_TECHNICAL_E2EE, technicalAccess.config)) {
-                                throw new Error("Não foi possível migrar as anotações técnicas para a criptografia.");
-                            }
-                        } else {
-                            appointments = await unlockTechnicalAnnotations(localRecords, technicalAccess.key);
-                            storageCache.set(STORAGE_RECORDS, appointments);
-                            const legacyNotes = appointments.some(record =>
-                                getAnnotationEntries(record, "assistencia").length
-                                && !record.technicalAnnotationsCiphertext);
-                            if (legacyNotes && !await saveStorage(STORAGE_RECORDS, appointments)) {
-                                throw new Error("Não foi possível criptografar as anotações técnicas antigas.");
-                            }
-                        }
-                        await redactStoredSyncBases();
-                    } catch (error) {
-                        technicalEncryptionKey = null;
+                appointments = lockTechnicalAnnotations(appointments);
+                storageCache.set(STORAGE_RECORDS, appointments);
+                const profileMigration = ensureProfilesForAppointments(profileState, appointments);
+                if (JSON.stringify(profileMigration.state) !== JSON.stringify(profileState)
+                    || JSON.stringify(profileMigration.appointments) !== JSON.stringify(appointments)) {
+                    if (!await saveProfileMutation(
+                        profileMigration.state, profileMigration.appointments, false
+                    )) {
                         activeUser = null;
-                        appointments = lockTechnicalAnnotations(appointments);
-                        storageCache.set(STORAGE_RECORDS, appointments);
-                        showToast(error.message || "Não foi possível abrir os registros técnicos.", "error");
                         return false;
                     }
                 }
@@ -1387,7 +1338,20 @@
                 const password = passwordInput.value;
                 let passwordCreated = false;
                 let credentialRestored = false;
-                if (loginServerPasswordMode) {
+                if (selectedUser.role !== "admin") {
+                    if (!selectedUser.passwordCredential) {
+                        const credential = await createOpaqueSyncCredential();
+                        const updatedUsers = users.map(user => user.id === selectedUser.id
+                            ? { ...user, passwordCredential: credential }
+                            : user);
+                        if (!await saveStorage(STORAGE_USERS, updatedUsers)) {
+                            status.textContent = "Não foi possível preparar a credencial de sincronização neste dispositivo.";
+                            return;
+                        }
+                        users = updatedUsers;
+                        passwordCreated = true;
+                    }
+                } else if (loginServerPasswordMode) {
                     let credential;
                     try {
                         credential = await authenticateUserWithServer(selectedUser, password);
@@ -1416,8 +1380,8 @@
                     }
                 } else {
                     const confirmation = document.getElementById("login-password-confirm").value;
-                    if (password.length < 8 || password.length > 128) {
-                        status.textContent = "Crie uma senha com pelo menos 8 caracteres.";
+                    if (password.length < 4 || password.length > 128) {
+                        status.textContent = "Crie uma senha com pelo menos 4 caracteres.";
                         passwordInput.focus();
                         return;
                     }
@@ -1452,7 +1416,7 @@
                     ? savedUser.value
                     : "";
                 const rememberedUser = users.find(user => user.id === rememberedUserId);
-                if (rememberedUser?.passwordCredential) {
+                if (rememberedUser && (rememberedUser.role !== "admin" || rememberedUser.passwordCredential)) {
                     if (!await activateUser(rememberedUser)) showUserLogin(rememberedUserId);
                     return;
                 }
@@ -3432,9 +3396,13 @@
                     || nextInactivityYears < 3 || nextInactivityYears > 5) {
                     throw new Error("Os perfis familiares ou o prazo de inatividade retornados são inválidos.");
                 }
-                const normalizedProfileSnapshot = renumberProfiles(
+                const numberedProfileSnapshot = renumberProfiles(
                     { ...rawProfileState, profiles: rawProfiles, ghosts: rawGhosts },
                     snapshot.appointments
+                );
+                const normalizedProfileSnapshot = ensureProfilesForAppointments(
+                    numberedProfileSnapshot.state,
+                    numberedProfileSnapshot.appointments
                 );
                 const nextProfileState = normalizedProfileSnapshot.state;
                 nextSettings[STORAGE_PROFILES] = nextProfileState;
@@ -3668,6 +3636,7 @@
                         const failures = [];
                         for (const peer of desktopPeers) {
                             try {
+                                await registerUserWithServer(peer);
                                 const result = await syncWithDesktopPeer(peer, actorRole);
                                 results.push(result);
                             } catch (error) {
@@ -3997,24 +3966,29 @@
                 }
             }
 
-            async function saveAppointmentAndPeople(records, nextPeople) {
+            async function saveAppointmentAndPeople(records, nextPeople, nextProfileState) {
                 try {
                     const actorRole = activeUser?.role;
-                    stampSyncAuthority(STORAGE_RECORDS, records, actorRole);
-                    const persistedRecords = await protectTechnicalAnnotations(records);
+                    const normalized = renumberProfiles(nextProfileState || profileState, records);
+                    stampSyncAuthority(STORAGE_RECORDS, normalized.appointments, actorRole);
+                    const persistedRecords = await protectTechnicalAnnotations(normalized.appointments);
                     const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords);
                     await database.transaction("rw", database.appointments, database.settings, async () => {
                         if (idsToDelete.length) await database.appointments.bulkDelete(idsToDelete);
                         if (recordsToWrite.length) await database.appointments.bulkPut(recordsToWrite);
-                        await database.settings.put({ key: STORAGE_PEOPLE, value: nextPeople });
+                        await database.settings.bulkPut([
+                            { key: STORAGE_PEOPLE, value: nextPeople },
+                            { key: STORAGE_PROFILES, value: normalized.state }
+                        ]);
                     });
-                    storageCache.set(STORAGE_RECORDS, records);
+                    storageCache.set(STORAGE_RECORDS, normalized.appointments);
                     storageCache.set(STORAGE_PEOPLE, nextPeople);
+                    storageCache.set(STORAGE_PROFILES, normalized.state);
                     scheduleLocalSnapshotPersist(actorRole);
                     schedulePeerSync(actorRole);
                     syncPendingChanges = true;
                     updateSyncIndicator();
-                    return true;
+                    return normalized;
                 } catch (error) {
                     console.error("Falha ao salvar atendimento e cadastro da pessoa.", error);
                     showToast("Não foi possível salvar o atendimento e o cadastro da pessoa neste dispositivo.");
@@ -4148,7 +4122,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 document.getElementById("assistant-admin-content").hidden = false;
                 const passwordPanel = document.getElementById("admin-password-settings");
                 passwordPanel.hidden = activeUser.id !== SYSTEM_ADMIN_USER_ID;
-                document.getElementById("admin-password-target").innerHTML = users.map(user =>
+                document.getElementById("admin-password-target").innerHTML = users.filter(user => user.role === "admin").map(user =>
                     `<option value="${escapeHtml(user.id)}">${escapeHtml(user.name)} · ${escapeHtml(userRoleLabel(user.role))}</option>`
                 ).join("");
                 overlay.hidden = false;
@@ -4234,12 +4208,12 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     const newPassword = document.getElementById("admin-password-new").value;
                     const confirmation = document.getElementById("admin-password-confirm").value;
                     const status = document.getElementById("admin-password-status");
-                    if (!users.some(user => user.id === targetId)) {
-                        status.textContent = "Selecione um usuário válido.";
+                    if (!users.some(user => user.id === targetId && user.role === "admin")) {
+                        status.textContent = "Selecione um administrador válido.";
                         return;
                     }
-                    if (newPassword.length < 8 || newPassword.length > 128) {
-                        status.textContent = "A nova senha deve ter entre 8 e 128 caracteres.";
+                    if (newPassword.length < 4 || newPassword.length > 128) {
+                        status.textContent = "A nova senha deve ter entre 4 e 128 caracteres.";
                         return;
                     }
                     if (newPassword !== confirmation) {
@@ -4307,21 +4281,34 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     document.querySelector(".assistant-admin-row:last-child [data-user-name]").focus();
                 });
                 document.getElementById("assistant-admin-save").addEventListener("click", async () => {
-                    const nextUsers = Array.from(document.querySelectorAll(".assistant-admin-row")).map(row => {
-                        const role = row.querySelector("[data-user-role]").value;
-                        const existingUser = users.find(user => user.id === row.dataset.userId);
-                        return {
-                            id: row.dataset.userId || createUserId(),
-                            name: row.querySelector("[data-user-name]").value.trim(),
-                            role,
-                            color: row.querySelector("[data-user-color]").value.toLowerCase(),
-                            canAttendTechnical: role === "admin"
-                                && row.querySelector("[data-user-technical]").checked,
-                            ...(existingUser?.passwordCredential
-                                ? { passwordCredential: existingUser.passwordCredential }
-                                : {})
-                        };
-                    });
+                    let nextUsers;
+                    try {
+                        nextUsers = await Promise.all(Array.from(
+                            document.querySelectorAll(".assistant-admin-row")
+                        ).map(async row => {
+                            const role = row.querySelector("[data-user-role]").value;
+                            const existingUser = users.find(user => user.id === row.dataset.userId);
+                            const nextUser = {
+                                id: row.dataset.userId || createUserId(),
+                                name: row.querySelector("[data-user-name]").value.trim(),
+                                role,
+                                color: row.querySelector("[data-user-color]").value.toLowerCase(),
+                                canAttendTechnical: role === "admin"
+                                    && row.querySelector("[data-user-technical]").checked,
+                                ...(existingUser?.passwordCredential
+                                    ? { passwordCredential: existingUser.passwordCredential }
+                                    : {})
+                            };
+                            if (role !== "admin" && !nextUser.passwordCredential) {
+                                nextUser.passwordCredential = await createOpaqueSyncCredential();
+                            }
+                            return nextUser;
+                        }));
+                    } catch (error) {
+                        console.error("Não foi possível preparar as credenciais de sincronização dos usuários.", error);
+                        showToast("Não foi possível preparar as contas. Verifique a criptografia deste dispositivo.");
+                        return;
+                    }
                     const protectedUser = users.find(user => user.id === SYSTEM_ADMIN_USER_ID);
                     if (protectedUser) {
                         const adminRow = nextUsers.find(user => user.id === SYSTEM_ADMIN_USER_ID);
@@ -4502,16 +4489,37 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 return address && number ? `${address}, ${number}` : address || number;
             }
 
+            function parseCombinedAddress(value) {
+                const combined = String(value || "").trim();
+                const commaIndex = combined.indexOf(",");
+                if (commaIndex < 0) return { endereco: combined, numero: "" };
+                return {
+                    endereco: combined.slice(0, commaIndex).trim(),
+                    numero: combined.slice(commaIndex + 1).trim()
+                };
+            }
+
+            function setAppointmentAddress(address, number = "") {
+                addressInput.value = address && number ? `${address}, ${number}` : address || number || "";
+                updateAppointmentAddressParts();
+            }
+
+            function updateAppointmentAddressParts() {
+                const parts = parseCombinedAddress(addressInput.value);
+                numberInput.value = parts.numero;
+                return parts;
+            }
+
             const REPORT_COLUMNS = [
                 { key: "createdAt", label: "Data e hora", value: record => formatDateTime(record.createdAt) },
                 { key: "nome", label: "Nome", value: record => record.nome || "" },
-                { key: "endereco", label: "Endereço", value: record => record.endereco || "" },
-                { key: "numero", label: "Número", value: record => record.numero || "" },
+                { key: "endereco", label: "Endereço", value: record => formattedAddress(record) },
                 { key: "cpf", label: "CPF", value: record => formatCpf(record.cpf) },
                 { key: "telefone", label: "Telefone", value: record => formatPhone(record.telefone) },
                 { key: "nacionalidade", label: "Nacionalidade", value: record => record.nacionalidade ?? record.etnia ?? "" },
                 { key: "assistente", label: "Técnico(s)", value: record => record.assistente || "" },
-                { key: "encaminhamento", label: "Encaminhamento", value: record => displayRouteName(record.encaminhamento || "") }
+                { key: "encaminhamento", label: "Encaminhamento", value: record => displayRouteName(record.encaminhamento || "") },
+                { key: "profileId", label: "ID do perfil", value: record => record.profileId || "" }
             ];
 
             function normalizeAutocompleteText(value) {
@@ -4636,11 +4644,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 cpfInput.setCustomValidity("");
                 phoneInput.value = formatPhone(person.telefone);
                 phoneInput.setCustomValidity("");
-                addressInput.value = capitalizeInitialLetters(person.endereco || "");
-                numberInput.value = person.numero || "";
-                const hasAddress = Boolean(addressInput.value.trim());
-                numberInput.required = hasAddress;
-                document.getElementById("numero-required").hidden = !hasAddress;
+                setAppointmentAddress(
+                    capitalizeInitialLetters(person.endereco || ""),
+                    person.numero || ""
+                );
                 const nationality = person.nacionalidade || person.etnia || "";
                 const matchingNationality = nationalities.find(value =>
                     value.toLocaleLowerCase("pt-BR") === nationality.toLocaleLowerCase("pt-BR"));
@@ -4833,7 +4840,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 form.reset();
                 editingAppointmentId = null;
                 document.getElementById("appointment-profile-id").value = "";
-                formTitle.textContent = ["assistant", "caseworker"].includes(activeUser?.role)
+                receptionObservationInput.value = "";
+                formTitle.textContent = activeUser?.role === "caseworker"
                     ? "Registrar atendimento manual" : "Atendimento";
                 submitButton.textContent = "Registrar atendimento";
                 appointmentDateInput.value = currentLocalDateTime();
@@ -4843,8 +4851,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 setAssistantSelection("");
                 setRouteSelection("");
                 setNationalitySelection("");
-                numberInput.required = false;
-                document.getElementById("numero-required").hidden = true;
+                addressInput.setCustomValidity("");
+                numberInput.value = "";
                 routeOptions.hidden = true;
                 routeTrigger.setAttribute("aria-expanded", "false");
                 nationalityOptions.hidden = true;
@@ -4860,6 +4868,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 if (!record) return;
                 editingAppointmentId = record.id;
                 document.getElementById("appointment-profile-id").value = record.profileId || "";
+                receptionObservationInput.value = record.receptionObservation || "";
                 formTitle.textContent = "Editar atendimento";
                 submitButton.textContent = "Salvar alterações";
                 nameInput.value = capitalizeInitialLetters(record.nome || "");
@@ -4867,8 +4876,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 phoneInput.value = formatPhone(record.telefone || "");
                 cpfInput.setCustomValidity("");
                 phoneInput.setCustomValidity("");
-                addressInput.value = capitalizeInitialLetters(record.endereco || "");
-                numberInput.value = record.numero || "";
+                setAppointmentAddress(
+                    capitalizeInitialLetters(record.endereco || ""),
+                    record.numero || ""
+                );
                 appointmentDateInput.value = localDateTimeInput(record.createdAt || new Date());
                 setAssistantSelection(record.assistente || "");
                 const storedServices = Array.isArray(record.routeServices)
@@ -4881,9 +4892,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     service.queueTags.includes(QUEUE_TAGS.cadastro));
                 caseworkerAssignment.value = cadastralService?.assignments?.cadastro?.id || "";
                 setNationalitySelection(record.nacionalidade ?? record.etnia ?? "");
-                const hasAddress = Boolean(addressInput.value.trim());
-                numberInput.required = hasAddress;
-                document.getElementById("numero-required").hidden = !hasAddress;
                 updateAssistantRequirement();
                 formStatus.textContent = `Editando atendimento de ${record.nome || "pessoa"}.`;
                 nameInput.focus();
@@ -4894,8 +4902,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     nome: nameInput.value,
                     cpf: cpfInput.value,
                     telefone: phoneInput.value,
-                    endereco: addressInput.value,
-                    numero: numberInput.value,
+                    ...parseCombinedAddress(addressInput.value),
                     appointmentDate: appointmentDateInput.value,
                     nationality: nationalityValue.value,
                     assistant: form.querySelector("input[name='assistente']:checked")?.value || "",
@@ -4963,15 +4970,12 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 nameInput.value = String(draft.nome || "");
                 cpfInput.value = String(draft.cpf || "");
                 phoneInput.value = String(draft.telefone || "");
-                addressInput.value = String(draft.endereco || "");
-                numberInput.value = String(draft.numero || "");
+                setAppointmentAddress(String(draft.endereco || ""), String(draft.numero || ""));
                 if (typeof draft.appointmentDate === "string") appointmentDateInput.value = draft.appointmentDate;
                 setAssistantSelection(String(draft.assistant || ""));
                 setRouteSelection(Array.isArray(draft.routes) ? draft.routes : []);
                 setNationalitySelection(String(draft.nationality || ""));
                 caseworkerAssignment.value = String(draft.caseworker || "");
-                numberInput.required = Boolean(addressInput.value.trim());
-                document.getElementById("numero-required").hidden = !numberInput.required;
                 updateAssistantRequirement();
                 cpfInput.setCustomValidity("");
                 phoneInput.setCustomValidity("");
@@ -5000,8 +5004,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 phoneInput.value = formatPhone(record.telefone || "");
                 cpfInput.setCustomValidity("");
                 phoneInput.setCustomValidity("");
-                addressInput.value = capitalizeInitialLetters(record.endereco || "");
-                numberInput.value = record.numero || "";
+                setAppointmentAddress(
+                    capitalizeInitialLetters(record.endereco || ""),
+                    record.numero || ""
+                );
                 appointmentDateInput.value = localDateTimeInput(record.createdAt || new Date());
                 setAssistantSelection(record.assistente || "");
                 const storedServices = Array.isArray(record.routeServices)
@@ -5014,9 +5020,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     service.queueTags.includes(QUEUE_TAGS.cadastro));
                 caseworkerAssignment.value = cadastralService?.assignments?.cadastro?.id || "";
                 setNationalitySelection(record.nacionalidade ?? record.etnia ?? "");
-                const hasAddress = Boolean(addressInput.value.trim());
-                numberInput.required = hasAddress;
-                document.getElementById("numero-required").hidden = !hasAddress;
                 updateAssistantRequirement();
                 formStatus.textContent = `Editando atendimento de ${record.nome || "pessoa"}.`;
                 nameInput.focus();
@@ -5157,8 +5160,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             function closeRouteOptions() {
                 routeOptions.hidden = true;
                 routeTrigger.setAttribute("aria-expanded", "false");
-                routeSearchInput.value = "";
-                filterOptionCarousel(routeCarousel, routeSearchInput, routeSearchEmpty);
                 window.setTimeout(() => routeTrigger.focus(), 0);
             }
 
@@ -5171,7 +5172,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         : `<button class="delete-route" type="button" data-route-index="${routes.indexOf(route)}" aria-label="Excluir encaminhamento ${escapeHtml(displayRouteName(route))}" title="Excluir encaminhamento"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M5.5 7l1 13h11l1-13M9 7V4h6v3"/></svg></button>`;
                     return `<div class="route-option"><input id="${id}" type="checkbox" name="encaminhamento" value="${escapeHtml(route)}" ${selected.includes(route) ? "checked" : ""}><label for="${id}">${escapeHtml(displayRouteName(route))}</label>${deleteButton}</div>`;
                 }).join("");
-                filterOptionCarousel(routeCarousel, routeSearchInput, routeSearchEmpty);
                 setRouteSelection(selected);
                 updateAssistantRequirement();
                 routeCarousel.querySelectorAll("input[name='encaminhamento']").forEach(checkbox => {
@@ -5205,7 +5205,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     option.checked = option === radio;
                 });
                 nationalityValue.value = radio ? radio.value : "";
-                nationalityCurrent.textContent = radio && radio.value ? radio.value : "Opcional — escolha uma opção";
+                nationalityCurrent.textContent = radio && radio.value ? radio.value : "Selecione uma opção";
                 nationalityCurrent.classList.toggle("placeholder", !radio || !radio.value);
             }
 
@@ -5219,12 +5219,15 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
 
             function renderNationalities() {
                 const selected = nationalityValue.value;
-                const options = nationalities.map((nationality, index) => {
+                const orderedNationalities = [
+                    ...nationalities.filter(value => value.toLocaleLowerCase("pt-BR") === "brasileiro"),
+                    ...nationalities.filter(value => value.toLocaleLowerCase("pt-BR") !== "brasileiro")
+                ];
+                const options = orderedNationalities.map((nationality, index) => {
                     const id = `nationality-option-${index}`;
                     return `<div class="route-option"><input id="${id}" type="radio" name="nacionalidade" value="${escapeHtml(nationality)}" ${nationality === selected ? "checked" : ""}><label for="${id}">${escapeHtml(nationality)}</label></div>`;
                 }).join("");
-                const emptyOption = `<div class="route-option"><input id="nationality-option-none" type="radio" name="nacionalidade" value="" ${!selected ? "checked" : ""}><label for="nationality-option-none">Não informada</label></div>`;
-                nationalityCarousel.innerHTML = emptyOption + options;
+                nationalityCarousel.innerHTML = options;
                 filterOptionCarousel(nationalityCarousel, nationalitySearchInput, nationalitySearchEmpty);
                 nationalityCarousel.querySelectorAll("input[name='nacionalidade']").forEach(radio => {
                     radio.addEventListener("change", () => {
@@ -5235,7 +5238,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 });
                 const filter = document.getElementById("filter-nationality");
                 const filterSelected = filter.value;
-                filter.innerHTML = `<option value="">Todas</option>${nationalities.map(nationality => `<option value="${escapeHtml(nationality)}">${escapeHtml(nationality)}</option>`).join("")}`;
+                filter.innerHTML = `<option value="">Todas</option>${orderedNationalities.map(nationality => `<option value="${escapeHtml(nationality)}">${escapeHtml(nationality)}</option>`).join("")}`;
                 filter.value = filterSelected;
                 setNationalitySelection(selected);
             }
@@ -5244,17 +5247,31 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const assistantFilter = document.getElementById("filter-assistant");
                 const reportAssistantFilter = document.getElementById("report-assistant");
                 const routeFilter = document.getElementById("filter-route");
+                const reportRouteFilter = document.getElementById("report-route");
+                const reportProfileFilter = document.getElementById("report-profile-id");
                 const assistantSelected = assistantFilter.value;
                 const reportAssistantSelected = reportAssistantFilter.value;
                 const routeSelected = routeFilter.value;
+                const reportRouteSelected = reportRouteFilter.value;
+                const reportProfileSelected = reportProfileFilter.value;
                 const assistantOptions = users.filter(isTechnicalUser)
                     .map(user => `<option value="${escapeHtml(user.name)}">${escapeHtml(user.name)}</option>`).join("");
+                const routeOptionsMarkup = routes.map(route =>
+                    `<option value="${escapeHtml(route)}">${escapeHtml(displayRouteName(route))}</option>`).join("");
+                const profileOptionsMarkup = [...profileState.profiles]
+                    .sort((left, right) => Number(left.id) - Number(right.id))
+                    .map(profile => `<option value="${escapeHtml(profile.id)}">Perfil #${escapeHtml(profile.id)}</option>`)
+                    .join("");
                 assistantFilter.innerHTML = `<option value="">Todas</option>${assistantOptions}`;
                 reportAssistantFilter.innerHTML = `<option value="">Todas</option>${assistantOptions}`;
-                routeFilter.innerHTML = `<option value="">Todos</option>${routes.map(route => `<option value="${escapeHtml(route)}">${escapeHtml(displayRouteName(route))}</option>`).join("")}`;
+                routeFilter.innerHTML = `<option value="">Todos</option>${routeOptionsMarkup}`;
+                reportRouteFilter.innerHTML = `<option value="">Todos</option>${routeOptionsMarkup}`;
+                reportProfileFilter.innerHTML = `<option value="">Todos</option>${profileOptionsMarkup}`;
                 assistantFilter.value = assistantSelected;
                 reportAssistantFilter.value = reportAssistantSelected;
                 routeFilter.value = routeSelected;
+                reportRouteFilter.value = reportRouteSelected;
+                reportProfileFilter.value = reportProfileSelected;
             }
 
             function renderDashboard() {
@@ -5376,24 +5393,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     : [];
             }
 
-            function getVisibleAnnotationCategories() {
-                if (activeUser?.role === "admin") return ["cadastro"];
-                if (activeUser?.role === "assistant") return ["assistencia"];
-                if (activeUser?.role === "caseworker") return ["cadastro"];
-                return [];
-            }
-
-            function visibleAnnotationCount(record) {
-                return getVisibleAnnotationCategories().reduce(
-                    (total, category) => total + getAnnotationEntries(record, category).length,
-                    0
-                );
-            }
-
-            function annotationActionLabel(record) {
-                return visibleAnnotationCount(record) ? "Editar anotações" : "Anotar";
-            }
-
             function personNameKey(name) {
                 return String(name || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("pt-BR");
             }
@@ -5459,29 +5458,14 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 };
             }
 
-            function isAppointmentAssignedToActiveUser(record, queueType) {
+            function isAppointmentAssignedToActiveUser(service, queueType) {
                 if (!activeUser) return false;
-                const assignmentField = queueType === "assistencia" ? "assistente" : "cadastradora";
                 const activeName = String(activeUser.name || "").trim().toLocaleLowerCase("pt-BR");
-                const recordName = String(record[assignmentField] || "").trim().toLocaleLowerCase("pt-BR");
-                return getRecordServices(record).some(service => {
-                    const assignment = service.assignments?.[queueType];
-                    return Boolean(assignment && (
-                        activeUser.id && assignment.id === activeUser.id
-                        || activeName && String(assignment.name || "").trim().toLocaleLowerCase("pt-BR") === activeName
-                    ));
-                }) || Boolean(activeName && recordName === activeName);
-            }
-
-            function canEditAppointmentAnnotations(record) {
-                if (activeUser?.role === "admin") return true;
-                if (activeUser?.role === "assistant") {
-                    return isAppointmentAssignedToActiveUser(record, "assistencia");
-                }
-                if (activeUser?.role === "caseworker") {
-                    return isAppointmentAssignedToActiveUser(record, "cadastro");
-                }
-                return false;
+                const assignment = service.assignments?.[queueType];
+                return Boolean(assignment && (
+                    activeUser.id && assignment.id === activeUser.id
+                    || activeName && String(assignment.name || "").trim().toLocaleLowerCase("pt-BR") === activeName
+                ));
             }
 
             function getServiceState(service, queueType) {
@@ -5537,20 +5521,22 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     : !acquiredBy && queueType === "assistencia" && activeUser?.role === "intern" && !started
                         ? `<button class="button-primary" type="button" data-folder-action="acquire" data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(service.id)}">Adquirir pasta</button>`
                         : "";
-                const annotationsAction = canEditAppointmentAnnotations(record)
-                    ? `<button class="button-secondary" type="button" data-annotation-record="${escapeHtml(record.id)}">${annotationActionLabel(record)}</button>`
-                    : "";
                 const profileAction = queueType === "assistencia" && started && isTechnicalUser(activeUser)
                     ? `<button class="button-secondary" type="button" data-profile-add-attended="${escapeHtml(record.id)}">Adicionar ao perfil familiar</button>`
                     : "";
+                const receptionObservation = String(record.receptionObservation || "").trim();
+                const canViewReceptionObservation = activeUser?.role === "reception"
+                    || isAppointmentAssignedToActiveUser(service, queueType);
                 return `<article class="queue-card ${queueType === "assistencia" ? "assistance-card" : ""}" style="--assistant-color:${escapeHtml(assignee?.color || "#6f8dba")}">
                     <div class="queue-card-heading"><strong>${escapeHtml(record.nome || "Sem nome")}</strong><span class="queue-status">${started ? "Em atendimento" : "Aguardando"}</span></div>
                     <p class="queue-meta">${escapeHtml(displayRouteName(service.route))} · ${escapeHtml(assigneeName)} · ${started ? "Iniciado" : "Na fila"} às ${escapeHtml(formatDateTime(timestamp))}</p>
                     <p class="queue-meta queue-elapsed ${overdue ? "is-overdue" : ""}">${started ? "Em atendimento há" : "Aguardando há"} ${escapeHtml(elapsed || "tempo indisponível")}${overdue ? " · acima do tempo de aviso" : ""}</p>
-                    <p class="queue-meta">ID do Perfil: ${record.profileId ? `#${escapeHtml(record.profileId)}` : "Sem perfil"}</p>
+                    <p class="queue-meta"><strong>ID da pasta: ${record.profileId ? `#${escapeHtml(record.profileId)}` : "Sem perfil"}</strong></p>
+                    ${receptionObservation && canViewReceptionObservation
+                        ? `<p class="queue-meta"><strong>Observação da recepção:</strong> ${escapeHtml(receptionObservation)}</p>` : ""}
                     ${acquiredBy ? `<p class="queue-meta">Pasta adquirida por ${escapeHtml(acquiredBy.name || "Estagiário")}${service.assistanceAcquiredAt ? ` às ${escapeHtml(formatDateTime(service.assistanceAcquiredAt))}` : ""}</p>` : ""}
                     ${service.startedBy ? `<p class="queue-meta">Iniciado por: ${escapeHtml(service.startedBy.name)}${creditedNames.length > 1 ? ` · Equipe: ${escapeHtml(creditedNames.join(", "))}` : ""}</p>` : ""}
-                    <div class="queue-actions"><button class="queue-action" type="button" data-queue-action="${started && activeUser?.role === "assistant" && queueType === "assistencia" ? "continue" : started ? "finish" : "start"}" data-queue-type="${queueType}" data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(service.id)}">${started && activeUser?.role === "assistant" && queueType === "assistencia" ? "Continuar atendimento" : started ? "Finalizar atendimento" : "Iniciar atendimento"}</button>${annotationsAction}${profileAction}${!started && ["reception", "intern"].includes(activeUser?.role) ? `<button class="button-secondary" type="button" data-queue-action="finish" data-queue-type="${queueType}" data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(service.id)}">Finalizar fila</button>` : ""}${folderAction}</div>
+                    <div class="queue-actions"><button class="queue-action" type="button" data-queue-action="${started && activeUser?.role === "assistant" && queueType === "assistencia" ? "continue" : started ? "finish" : "start"}" data-queue-type="${queueType}" data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(service.id)}">${started && activeUser?.role === "assistant" && queueType === "assistencia" ? "Continuar atendimento" : started ? "Finalizar atendimento" : "Iniciar atendimento"}</button>${profileAction}${!started && ["reception", "intern"].includes(activeUser?.role) ? `<button class="button-secondary" type="button" data-queue-action="finish" data-queue-type="${queueType}" data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(service.id)}">Finalizar fila</button>` : ""}${folderAction}</div>
                     <details class="queue-transfer">
                         <summary>Alterar encaminhamento ou equipe</summary>
                         <label class="field-label">Encaminhamento<select class="select-input" data-transfer-route>${routeOptions}</select></label>
@@ -5582,7 +5568,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     || memberships[0]?.profile;
                 const profiles = [...profileState.profiles].sort((left, right) =>
                     Number(left.id) - Number(right.id));
-                const annotationEntries = getAnnotationEntries(record, "assistencia");
+                const receptionObservation = String(record.receptionObservation || "").trim();
                 const profileOptions = profiles.map(item => {
                     const responsible = item.members.find(member => member.id === item.responsibleMemberId)
                         || item.members[0];
@@ -5655,28 +5641,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                                 ${!profile || memberships.length > 1 ? "disabled" : ""}>Adicionar integrante</button>
                         </form>
                     </section>
-                    <section class="panel technical-session-notes" aria-labelledby="technical-session-notes-title">
-                        <div class="technical-session-section-heading">
-                            <div>
-                                <p class="eyebrow">Registro reservado à equipe técnica</p>
-                                <h2 id="technical-session-notes-title">Anotações do atendimento</h2>
-                                <p class="section-note">Registre o acompanhamento em texto livre e marque os temas pertinentes.</p>
-                            </div>
-                            <button class="button-primary" type="button" data-annotation-record="${escapeHtml(record.id)}">
-                                ${annotationEntries.length ? "Adicionar ou editar anotação" : "Escrever anotação"}
-                            </button>
-                        </div>
-                        ${annotationEntries.length
-                            ? `<div class="technical-session-note-list">${annotationEntries.map(entry => `
-                                <article class="technical-session-note">
-                                    <p class="technical-session-note-meta">${escapeHtml(entry.authorName || "Equipe técnica")} · ${escapeHtml(formatDateTime(entry.createdAt || record.createdAt))}</p>
-                                    ${Array.isArray(entry.focusAreas) && entry.focusAreas.length
-                                        ? `<p class="technical-session-note-topics">${entry.focusAreas.map(topic => `<span>${escapeHtml(topic)}</span>`).join("")}</p>` : ""}
-                                    ${entry.customField ? `<p class="technical-session-note-meta">Outro tema: ${escapeHtml(entry.customField)}</p>` : ""}
-                                    <p class="technical-session-note-text">${escapeHtml(entry.text)}</p>
-                                </article>`).join("")}</div>`
-                            : `<p class="technical-session-empty">Ainda não há anotações técnicas neste atendimento.</p>`}
-                    </section>`;
+                    ${receptionObservation && isAppointmentAssignedToActiveUser(service, "assistencia")
+                        ? `<section class="panel"><p><strong>Observação da recepção:</strong> ${escapeHtml(receptionObservation)}</p></section>` : ""}`;
             }
 
             async function finishTechnicalSession() {
@@ -6204,71 +6170,11 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     showToast("Não foi possível adicionar o integrante.");
                 });
             });
-            document.addEventListener("click", event => {
-                const button = event.target.closest("[data-annotation-record]");
-                if (!button) return;
-                const record = appointments.find(item => item.id === button.dataset.annotationRecord);
-                if (record) openAppointmentAnnotations(record, button);
-            });
-            appointmentAnnotationsCategories.addEventListener("input", event => {
-                const field = event.target;
-                if (!(field instanceof HTMLTextAreaElement) || field.dataset.annotationNew !== "true"
-                    || !field.value.trim()) return;
-                const category = field.dataset.annotationCategory;
-                const container = appointmentAnnotationsCategories.querySelector(`[data-annotation-list="${category}"]`);
-                if (!container) return;
-                const hasEmptyField = [...container.querySelectorAll('[data-annotation-new="true"]')]
-                    .some(candidate => candidate !== field && !candidate.value.trim());
-                if (!hasEmptyField) appendBlankAnnotationEntry(category);
-            });
-            appointmentAnnotationsForm.addEventListener("submit", event => {
-                event.preventDefault();
-                saveAppointmentAnnotations().catch(error => {
-                    console.error("Não foi possível salvar as anotações do atendimento.", error);
-                    appointmentAnnotationsStatus.textContent = "Não foi possível salvar as anotações. Tente novamente.";
-                    showToast("Não foi possível salvar as anotações.");
-                });
-            });
-            appointmentAnnotationsCancel.addEventListener("click", () => closeAppointmentAnnotations());
-            appointmentAnnotationsOverlay.addEventListener("click", event => {
-                if (event.target === appointmentAnnotationsOverlay) closeAppointmentAnnotations();
-            });
-            document.addEventListener("keydown", event => {
-                if (appointmentAnnotationsOverlay.hidden) return;
-                if (event.key === "Escape") {
-                    closeAppointmentAnnotations();
-                    return;
-                }
-                if (event.key !== "Tab") return;
-                const focusable = [...appointmentAnnotationsOverlay.querySelectorAll(
-                    "textarea:not([disabled]), button:not([disabled])"
-                )].filter(element => element.getClientRects().length);
-                if (!focusable.length) return;
-                const first = focusable[0];
-                const last = focusable[focusable.length - 1];
-                if (event.shiftKey && document.activeElement === first) {
-                    event.preventDefault();
-                    last.focus();
-                } else if (!event.shiftKey && document.activeElement === last) {
-                    event.preventDefault();
-                    first.focus();
-                }
-            });
-
             function getFilteredAppointments() {
-                const filters = {
-                    quickSearch: normalizeSearchValue(document.getElementById("history-quick-search").value),
-                    date: document.getElementById("filter-date").value,
-                    nome: document.getElementById("filter-name").value.trim().toLocaleLowerCase("pt-BR"),
-                    endereco: document.getElementById("filter-address").value.trim().toLocaleLowerCase("pt-BR"),
-                    cpf: document.getElementById("filter-cpf").value.replace(/\D/g, ""),
-                    telefone: document.getElementById("filter-phone").value.replace(/\D/g, ""),
-                    nacionalidade: document.getElementById("filter-nationality").value,
-                    assistente: document.getElementById("filter-assistant").value,
-                    encaminhamento: document.getElementById("filter-route").value
-                };
-                return [...appointments].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-                    .flatMap(getServiceRows).filter(record => {
+                const quickSearch = normalizeSearchValue(document.getElementById("history-quick-search").value);
+                const searchColumns = Object.entries(historyColumnFilters)
+                    .filter(([, value]) => typeof value === "string" && value.trim());
+                const records = appointments.flatMap(getServiceRows).filter(record => {
                     const quickSearchText = normalizeSearchValue([
                         record.nome,
                         record.cpf,
@@ -6279,21 +6185,144 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         record.encaminhamento,
                         ...record.serviceMembers.map(member => member.name)
                     ].join(" "));
-                    const quickSearchDigits = filters.quickSearch.replace(/\D/g, "");
-                    const quickSearchMatches = !filters.quickSearch
-                        || quickSearchText.includes(filters.quickSearch)
+                    const quickSearchDigits = quickSearch.replace(/\D/g, "");
+                    const quickSearchMatches = !quickSearch
+                        || quickSearchText.includes(quickSearch)
                         || Boolean(quickSearchDigits && `${record.cpf || ""}${record.telefone || ""}`
                             .replace(/\D/g, "").includes(quickSearchDigits));
-                    return quickSearchMatches
-                        && (!filters.date || dateKey(record.createdAt) === filters.date)
-                        && (!filters.nome || (record.nome || "").toLocaleLowerCase("pt-BR").includes(filters.nome))
-                        && (!filters.endereco || formattedAddress(record).toLocaleLowerCase("pt-BR").includes(filters.endereco))
-                        && (!filters.cpf || (record.cpf || "").replace(/\D/g, "").includes(filters.cpf))
-                        && (!filters.telefone || (record.telefone || "").replace(/\D/g, "").includes(filters.telefone))
-                        && (!filters.nacionalidade || (record.nacionalidade ?? record.etnia ?? "") === filters.nacionalidade)
-                        && (!filters.assistente || record.serviceMembers.some(member => member.name === filters.assistente))
-                        && (!filters.encaminhamento || record.encaminhamento === filters.encaminhamento);
+                    return quickSearchMatches && searchColumns.every(([column, query]) => {
+                        const value = getHistoryColumnValue(record, column);
+                        const normalizedValue = normalizeSearchValue(value);
+                        const normalizedQuery = normalizeSearchValue(query);
+                        const digits = query.replace(/\D/g, "");
+                        const digitValue = String(value).replace(/\D/g, "");
+                        return normalizedValue.includes(normalizedQuery)
+                            || Boolean(digits && digitValue.includes(digits));
+                    });
                 });
+                const sortPriority = historySortPriority.length
+                    ? historySortPriority
+                    : ["createdAt"];
+                const collator = new Intl.Collator("pt-BR", { sensitivity: "base", numeric: true });
+                return records.sort((left, right) => {
+                    for (const column of sortPriority) {
+                        const direction = historySortDirections[column] || (column === "createdAt" ? "desc" : "asc");
+                        const leftValue = getHistoryColumnValue(left, column, true);
+                        const rightValue = getHistoryColumnValue(right, column, true);
+                        const comparison = column === "createdAt"
+                            ? new Date(leftValue) - new Date(rightValue)
+                            : collator.compare(String(leftValue), String(rightValue));
+                        if (comparison) return direction === "asc" ? comparison : -comparison;
+                    }
+                    return new Date(right.createdAt) - new Date(left.createdAt);
+                });
+            }
+
+            function getHistoryColumnValue(record, column, raw = false) {
+                if (column === "createdAt") return raw ? record.createdAt : `${formatDateTime(record.createdAt)} ${dateKey(record.createdAt)}`;
+                if (column === "nome") return record.nome || "";
+                if (column === "endereco") return formattedAddress(record);
+                if (column === "cpf") return raw ? record.cpf || "" : formatCpf(record.cpf);
+                if (column === "telefone") return raw ? record.telefone || "" : formatPhone(record.telefone);
+                if (column === "nacionalidade") return record.nacionalidade ?? record.etnia ?? "";
+                if (column === "assistente") return record.assistente || "";
+                if (column === "encaminhamento") return displayRouteName(record.encaminhamento || "");
+                return "";
+            }
+
+            function updateHistoryFilterHeaders() {
+                document.querySelectorAll(".history-column-filter-button").forEach(button => {
+                    const column = button.dataset.historyColumn;
+                    button.classList.toggle("has-filter", Boolean(historyColumnFilters[column]?.trim()));
+                    button.classList.toggle("is-last-selected", column === historyActiveColumn);
+                    const indicator = button.querySelector("span");
+                    if (indicator) {
+                        indicator.textContent = historySortDirections[column] === "asc"
+                            ? "↑" : historySortDirections[column] === "desc" ? "↓" : "⌕";
+                    }
+                });
+            }
+
+            function closeHistoryFilterPopover(restoreFocus = false) {
+                const popover = document.getElementById("history-filter-popover");
+                if (!popover || popover.hidden) return;
+                popover.hidden = true;
+                document.querySelectorAll(".history-column-filter-button[aria-expanded='true']")
+                    .forEach(button => button.setAttribute("aria-expanded", "false"));
+                if (restoreFocus) {
+                    document.querySelector(
+                        `.history-column-filter-button[data-history-column="${historyActiveColumn}"]`
+                    )?.focus();
+                }
+            }
+
+            function openHistoryFilterPopover(column, trigger) {
+                const popover = document.getElementById("history-filter-popover");
+                const labels = {
+                    createdAt: "Data e hora",
+                    nome: "Nome",
+                    endereco: "Endereço",
+                    cpf: "CPF",
+                    telefone: "Telefone",
+                    nacionalidade: "Nacionalidade",
+                    assistente: "Técnico(s)",
+                    encaminhamento: "Encaminhamento"
+                };
+                historyActiveColumn = column;
+                historySortPriority = [column, ...historySortPriority.filter(item => item !== column)];
+                historyPage = 0;
+                renderHistory();
+                document.querySelectorAll(".history-column-filter-button")
+                    .forEach(button => button.setAttribute("aria-expanded", String(button === trigger)));
+                popover.innerHTML = `
+                    <label class="history-popover-label" for="history-column-search">
+                        <span aria-hidden="true">⌕</span> Pesquisar ${escapeHtml(labels[column])}
+                    </label>
+                    <input class="text-input" id="history-column-search" type="search"
+                        value="${escapeHtml(historyColumnFilters[column] || "")}"
+                        placeholder="Digite para filtrar esta coluna" autocomplete="off">
+                    <div class="history-popover-sort" aria-label="Ordenar coluna">
+                        <button class="button-secondary" type="button" data-sort-direction="asc">Crescente (A–Z)</button>
+                        <button class="button-secondary" type="button" data-sort-direction="desc">Decrescente (Z–A)</button>
+                    </div>
+                    <button class="history-popover-clear" type="button" data-clear-column>Limpar filtro desta coluna</button>`;
+                const rect = trigger.getBoundingClientRect();
+                const popoverWidth = Math.min(320, window.innerWidth - 16);
+                const left = Math.max(8, Math.min(rect.left, window.innerWidth - popoverWidth - 8));
+                const top = Math.min(rect.bottom + 6, window.innerHeight - 190);
+                popover.style.left = `${left}px`;
+                popover.style.top = `${Math.max(8, top)}px`;
+                popover.hidden = false;
+                updateHistoryFilterHeaders();
+                const input = popover.querySelector("#history-column-search");
+                input.addEventListener("input", () => {
+                    const value = input.value.trim();
+                    if (value) historyColumnFilters[column] = value;
+                    else delete historyColumnFilters[column];
+                    historyActiveColumn = column;
+                    historySortPriority = [column, ...historySortPriority.filter(item => item !== column)];
+                    historyPage = 0;
+                    renderHistory();
+                });
+                popover.querySelectorAll("[data-sort-direction]").forEach(button => {
+                    button.addEventListener("click", () => {
+                        historySortDirections[column] = button.dataset.sortDirection;
+                        historySortPriority = [column, ...historySortPriority.filter(item => item !== column)];
+                        historyActiveColumn = column;
+                        historyPage = 0;
+                        renderHistory();
+                    });
+                });
+                popover.querySelector("[data-clear-column]").addEventListener("click", () => {
+                    delete historyColumnFilters[column];
+                    historyActiveColumn = column;
+                    historyPage = 0;
+                    input.value = "";
+                    renderHistory();
+                    input.focus();
+                });
+                input.focus();
+                input.select();
             }
 
             function normalizeSearchValue(value) {
@@ -6509,175 +6538,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 "Rede de apoio"
             ];
 
-            function annotationCategoryLabel(category) {
-                return category === "assistencia" ? "Anotações técnicas" : "Anotações cadastrais";
-            }
-
-            function annotationEntryMarkup(entry, category, record) {
-                const author = entry.authorName || "Usuário";
-                const authorRole = userRoleLabel(entry.authorRole);
-                const attendedAt = entry.attendanceDate || record.createdAt;
-                const editedBy = entry.updatedBy && entry.updatedBy !== entry.authorName
-                    ? ` · Editada por ${entry.updatedBy}` : "";
-                const topics = Array.isArray(entry.focusAreas) ? entry.focusAreas : [];
-                return `<div class="appointment-annotation-entry">
-                    <p class="appointment-annotation-meta">${escapeHtml(author)} · ${escapeHtml(authorRole)} · Atendimento em ${escapeHtml(formatDateTime(attendedAt))}${escapeHtml(editedBy)}</p>
-                    ${topics.length ? `<p class="technical-session-note-topics">${topics.map(topic => `<span>${escapeHtml(topic)}</span>`).join("")}</p>` : ""}
-                    ${entry.customField ? `<p class="appointment-annotation-meta">Outro tema: ${escapeHtml(entry.customField)}</p>` : ""}
-                    <textarea class="text-input" maxlength="6000" data-annotation-id="${escapeHtml(entry.id)}"
-                        data-annotation-category="${category}" aria-label="${escapeHtml(annotationCategoryLabel(category))}">${escapeHtml(entry.text || "")}</textarea>
-                </div>`;
-            }
-
-            function blankAnnotationEntryMarkup(category, record) {
-                const topicIdPrefix = `technical-annotation-topic-${createPersonKey()}`;
-                return `<div class="appointment-annotation-entry">
-                    <p class="appointment-annotation-meta">Nova anotação · ${escapeHtml(activeUser?.name || "Usuário")} · Atendimento em ${escapeHtml(formatDateTime(record.createdAt))}</p>
-                    ${category === "assistencia" ? `<fieldset class="technical-annotation-topics">
-                        <legend class="field-label">Temas (opcional)</legend>
-                        <div class="technical-annotation-topic-options">${TECHNICAL_ANNOTATION_TOPICS.map((topic, index) => `
-                            <label class="technical-annotation-topic" for="${topicIdPrefix}-${index}">
-                                <input id="${topicIdPrefix}-${index}" type="checkbox" data-annotation-topic value="${escapeHtml(topic)}">
-                                <span>${escapeHtml(topic)}</span>
-                            </label>`).join("")}</div>
-                    </fieldset>
-                    <label class="field-label">Outro tema
-                        <input class="text-input" type="text" maxlength="80" data-annotation-custom
-                            placeholder="Especifique outro assunto (opcional)">
-                    </label>` : ""}
-                    <textarea class="text-input" maxlength="6000" data-annotation-new="true"
-                        data-annotation-category="${category}" aria-label="Nova ${escapeHtml(annotationCategoryLabel(category))}"
-                        rows="${category === "assistencia" ? "9" : "5"}"
-                        placeholder="Escreva a anotação deste atendimento."></textarea>
-                </div>`;
-            }
-
-            function appendBlankAnnotationEntry(category) {
-                const container = appointmentAnnotationsCategories.querySelector(
-                    `[data-annotation-list="${category}"]`
-                );
-                const record = appointments.find(item => item.id === appointmentAnnotationsRecordId);
-                if (!container || !record) return;
-                container.insertAdjacentHTML("beforeend", blankAnnotationEntryMarkup(category, record));
-            }
-
-            function openAppointmentAnnotations(record, trigger) {
-                if (!canEditAppointmentAnnotations(record)) {
-                    showToast("Seu perfil não pode editar as anotações deste atendimento.");
-                    return;
-                }
-                appointmentAnnotationsRecordId = record.id;
-                appointmentAnnotationsTrigger = trigger || null;
-                appointmentAnnotationsTitle.textContent = "Anotações do atendimento";
-                appointmentAnnotationsRecord.textContent =
-                    `${record.nome || "Pessoa"} · ${record.profileId ? `Perfil #${record.profileId}` : "Sem perfil"} · Atendimento em ${formatDateTime(record.createdAt)}`;
-                appointmentAnnotationsCategories.innerHTML = getVisibleAnnotationCategories().map(category => {
-                    const entries = getAnnotationEntries(record, category);
-                    return `<section class="appointment-annotation-category" data-annotation-section="${category}">
-                        <h3>${annotationCategoryLabel(category)}</h3>
-                        <div data-annotation-list="${category}">
-                            ${entries.map(entry => annotationEntryMarkup(entry, category, record)).join("")}
-                            ${blankAnnotationEntryMarkup(category, record)}
-                        </div>
-                    </section>`;
-                }).join("");
-                appointmentAnnotationsStatus.textContent = "";
-                appointmentAnnotationsSave.disabled = false;
-                appointmentAnnotationsOverlay.hidden = false;
-                appointmentAnnotationsCategories.querySelector("textarea")?.focus();
-            }
-
-            function closeAppointmentAnnotations(restoreFocus = true) {
-                appointmentAnnotationsOverlay.hidden = true;
-                appointmentAnnotationsRecordId = null;
-                appointmentAnnotationsCategories.innerHTML = "";
-                appointmentAnnotationsStatus.textContent = "";
-                if (restoreFocus && appointmentAnnotationsTrigger?.isConnected) {
-                    appointmentAnnotationsTrigger.focus();
-                }
-                appointmentAnnotationsTrigger = null;
-            }
-
-            async function saveAppointmentAnnotations() {
-                const record = appointments.find(item => item.id === appointmentAnnotationsRecordId);
-                if (!record || !canEditAppointmentAnnotations(record)) {
-                    closeAppointmentAnnotations(false);
-                    showToast("O atendimento não está mais disponível para anotação.");
-                    return;
-                }
-                const categories = getVisibleAnnotationCategories();
-                const nextAnnotations = { ...getAppointmentAnnotations(record) };
-                const updatedAt = new Date().toISOString();
-                let changed = false;
-                for (const category of categories) {
-                    const entries = getAnnotationEntries(record, category).map(entry => ({ ...entry }));
-                    const entryMap = new Map(entries.map(entry => [entry.id, entry]));
-                    const fields = appointmentAnnotationsCategories.querySelectorAll(
-                        `[data-annotation-category="${category}"]`
-                    );
-                    for (const field of fields) {
-                        const text = field.value.replace(/\r\n/g, "\n").trim();
-                        const existing = field.dataset.annotationId
-                            ? entryMap.get(field.dataset.annotationId) : null;
-                        if (existing) {
-                            if (!text) {
-                                appointmentAnnotationsStatus.textContent =
-                                    "Uma anotação existente não pode ficar vazia. Restaure o texto ou mantenha a anotação.";
-                                field.focus();
-                                return;
-                            }
-                            if (text !== existing.text) {
-                                existing.text = text;
-                                existing.updatedAt = updatedAt;
-                                existing.updatedBy = activeUser.name;
-                                changed = true;
-                            }
-                        } else if (text) {
-                            const entryContainer = field.closest(".appointment-annotation-entry");
-                            const focusAreas = category === "assistencia"
-                                ? [...entryContainer.querySelectorAll("[data-annotation-topic]:checked")]
-                                    .map(input => input.value)
-                                : [];
-                            const customField = category === "assistencia"
-                                ? entryContainer.querySelector("[data-annotation-custom]")?.value.trim() || ""
-                                : "";
-                            const entry = {
-                                id: createPersonKey(),
-                                text,
-                                authorName: activeUser.name,
-                                authorRole: activeUser.role,
-                                attendanceDate: record.createdAt,
-                                createdAt: updatedAt,
-                                updatedAt,
-                                updatedBy: activeUser.name,
-                                ...(focusAreas.length ? { focusAreas } : {}),
-                                ...(customField ? { customField } : {})
-                            };
-                            entries.push(entry);
-                            changed = true;
-                        }
-                    }
-                    nextAnnotations[category] = entries;
-                }
-                if (!changed) {
-                    closeAppointmentAnnotations();
-                    return;
-                }
-                appointmentAnnotationsSave.disabled = true;
-                const updatedRecord = { ...record, annotations: nextAnnotations };
-                const updatedAppointments = appointments.map(item =>
-                    item.id === record.id ? updatedRecord : item);
-                try {
-                    if (!await saveStorage(STORAGE_RECORDS, updatedAppointments)) return;
-                    appointments = updatedAppointments;
-                    closeAppointmentAnnotations(false);
-                    renderAll();
-                    showToast("Anotações salvas neste atendimento.");
-                } finally {
-                    appointmentAnnotationsSave.disabled = false;
-                }
-            }
-
             function renderHistory() {
                 const records = getFilteredAppointments();
                 const serviceCounts = new Map(appointments.map(record =>
@@ -6697,9 +6557,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     <td data-label="Encaminhamento">${escapeHtml(displayRouteName(record.encaminhamento))}</td>
                     <td data-label="Ações">
                         <div class="history-actions">
-                            ${canEditAppointmentAnnotations(record)
-                                ? `<button class="button-secondary" type="button" data-action="annotations" data-record-id="${escapeHtml(record.id)}">${annotationActionLabel(record)}</button>`
-                                : ""}
                             <button class="button-secondary" type="button" data-action="edit" data-record-id="${escapeHtml(record.id)}">Editar</button>
                             ${serviceCounts.get(record.id) > 1
                                 ? `<button class="button-delete" type="button" data-action="delete-service" data-record-id="${escapeHtml(record.id)}" data-service-id="${escapeHtml(record.routeServiceId)}">Excluir encaminhamento</button>`
@@ -6715,10 +6572,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         if (!targetRecord) return;
                         if (action === "edit") {
                             populateFormWithRecord(targetRecord);
-                            return;
-                        }
-                        if (action === "annotations") {
-                            openAppointmentAnnotations(targetRecord, button);
                             return;
                         }
                         if (action === "delete-service") {
@@ -6739,49 +6592,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const totalServices = appointments.reduce((count, record) => count + getServiceRows(record).length, 0);
                 document.getElementById("history-count").textContent =
                     `${records.length} ${records.length === 1 ? "atendimento" : "atendimentos"}${records.length !== totalServices ? ` de ${totalServices}` : ""}`;
-            }
-
-            function renderStaffHistory() {
-                if (!["assistant", "caseworker"].includes(activeUser?.role)) {
-                    staffHistoryList.innerHTML = "";
-                    staffHistoryCount.textContent = "0 atendimentos";
-                    staffHistoryEmpty.hidden = true;
-                    staffHistoryPagination.hidden = true;
-                    return;
-                }
-                const assignedRecords = appointments.filter(canEditAppointmentAnnotations)
-                    .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
-                const query = staffHistorySearch.value.trim().toLocaleLowerCase("pt-BR");
-                const matchingRecords = query
-                    ? assignedRecords.filter(record => [
-                        record.nome,
-                        formatDateTime(record.createdAt),
-                        record.profileId ? `Perfil #${record.profileId}` : "",
-                        ...getRecordServices(record).map(service => displayRouteName(service.route))
-                    ].some(value => String(value || "").toLocaleLowerCase("pt-BR").includes(query)))
-                    : assignedRecords;
-                const pageCount = Math.max(1, Math.ceil(matchingRecords.length / HISTORY_PAGE_SIZE));
-                staffHistoryPage = Math.min(staffHistoryPage, pageCount - 1);
-                const start = staffHistoryPage * HISTORY_PAGE_SIZE;
-                const visibleRecords = matchingRecords.slice(start, start + HISTORY_PAGE_SIZE);
-                staffHistoryList.innerHTML = visibleRecords.map(record => `<article class="staff-history-record">
-                    <div>
-                        <strong>${escapeHtml(record.nome || "Sem nome")}</strong>
-                    </div>
-                    <p>${escapeHtml(formatDateTime(record.createdAt))} · ${escapeHtml(getRecordServices(record).map(service => displayRouteName(service.route)).join(", ") || record.encaminhamento || "")}</p>
-                    <button class="button-secondary" type="button" data-annotation-record="${escapeHtml(record.id)}">${annotationActionLabel(record)}</button>
-                </article>`).join("");
-                staffHistoryCount.textContent =
-                    `${matchingRecords.length} ${matchingRecords.length === 1 ? "atendimento" : "atendimentos"}`;
-                staffHistoryEmpty.hidden = matchingRecords.length > 0;
-                staffHistoryEmpty.innerHTML = assignedRecords.length
-                    ? "<strong>Nenhum atendimento encontrado</strong>Revise a pesquisa ou limpe o campo para ver os registros atribuídos a você."
-                    : "<strong>Nenhum atendimento anterior atribuído</strong>Os atendimentos vinculados ao seu perfil aparecerão aqui.";
-                staffHistoryPagination.hidden = matchingRecords.length <= HISTORY_PAGE_SIZE;
-                document.getElementById("staff-history-previous-page").disabled = staffHistoryPage === 0;
-                document.getElementById("staff-history-next-page").disabled = staffHistoryPage >= pageCount - 1;
-                document.getElementById("staff-history-page-status").textContent =
-                    `Página ${staffHistoryPage + 1} de ${pageCount}`;
+                updateHistoryFilterHeaders();
             }
 
             async function loadMobileChatAttachment(image, message) {
@@ -7399,10 +7210,20 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
 
             let customReportExport = null;
 
+            function updateReportColumnOptions() {
+                document.querySelectorAll("input[name='report-column']").forEach(input => {
+                    input.closest(".report-column-option")
+                        ?.classList.toggle("is-disabled", !input.checked);
+                });
+            }
+
             function generateCustomReport() {
                 const dateFrom = document.getElementById("report-date-from");
                 const dateTo = document.getElementById("report-date-to");
                 const assistant = document.getElementById("report-assistant").value;
+                const route = document.getElementById("report-route").value;
+                const nameQuery = normalizeSearchValue(document.getElementById("report-name").value);
+                const profileId = document.getElementById("report-profile-id").value;
                 const status = document.getElementById("report-status");
                 const reportResults = document.getElementById("report-results");
                 customReportExport = null;
@@ -7429,7 +7250,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     .filter(record => {
                         const date = dateKey(record.createdAt);
                         return date >= dateFrom.value && date <= dateTo.value
-                            && (!assistant || record.serviceMembers.some(member => member.name === assistant));
+                            && (!assistant || record.serviceMembers.some(member => member.name === assistant))
+                            && (!route || record.encaminhamento === route)
+                            && (!nameQuery || normalizeSearchValue(record.nome).includes(nameQuery))
+                            && (!profileId || String(record.profileId || "") === profileId);
                     })
                     .sort((left, right) => new Date(left.createdAt) - new Date(right.createdAt));
                 const reportHead = document.getElementById("report-head");
@@ -7443,7 +7267,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 reportBody.innerHTML = records.map(record => `<tr>${selectedColumns.map(column =>
                     `<td>${escapeHtml(column.value(record))}</td>`).join("")}</tr>`).join("");
                 document.getElementById("report-results-count").textContent =
-                    `${records.length} ${records.length === 1 ? "atendimento" : "atendimentos"} · ${fromLabel} a ${toLabel}${assistant ? ` · ${assistant}` : ""}`;
+                    `${records.length} ${records.length === 1 ? "atendimento" : "atendimentos"} · ${fromLabel} a ${toLabel}`
+                    + `${assistant ? ` · ${assistant}` : ""}${route ? ` · ${displayRouteName(route)}` : ""}`
+                    + `${nameQuery ? ` · ${document.getElementById("report-name").value.trim()}` : ""}`
+                    + `${profileId ? ` · Perfil #${profileId}` : ""}`;
                 reportEmpty.hidden = records.length > 0;
                 reportResults.hidden = false;
                 customReportExport = {
@@ -7668,8 +7495,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const rightCpf = String(right?.cpf || "").replace(/\D/g, "");
                 const leftName = normalizeProfileName(left?.nome || left?.name);
                 const rightName = normalizeProfileName(right?.nome || right?.name);
-                return Boolean(leftCpf && rightCpf && leftCpf === rightCpf)
-                    || Boolean(leftName && leftName === rightName);
+                if (leftCpf && rightCpf) return leftCpf === rightCpf;
+                return Boolean(leftName && leftName === rightName);
             }
 
             function findProfileMemberships(person, state = profileState) {
@@ -7887,7 +7714,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
 
             function renumberProfiles(state, records) {
                 const sorted = [...state.profiles].sort((left, right) =>
-                    Number(left.id) - Number(right.id)
+                    (Number.isSafeInteger(Number(left.id)) && Number(left.id) > 0 ? Number(left.id) : Infinity)
+                        - (Number.isSafeInteger(Number(right.id)) && Number(right.id) > 0 ? Number(right.id) : Infinity)
                     || String(left.createdAt || "").localeCompare(String(right.createdAt || ""))
                     || String(left.syncId || "").localeCompare(String(right.syncId || "")));
                 const idMap = new Map();
@@ -7895,21 +7723,37 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const oldIdCounts = new Map();
                 const oldProfileByKey = new Map();
                 const usedSyncIds = new Set();
+                const usedProfileIds = new Set();
                 sorted.forEach(profile => oldIdCounts.set(
                     String(profile.id), (oldIdCounts.get(String(profile.id)) || 0) + 1
                 ));
                 sorted.forEach(profile => {
                     if (profile.syncId) oldProfileByKey.set(String(profile.syncId), profile);
                 });
-                const profiles = sorted.map((profile, index) => {
-                    const id = String(index + 1);
+                const profiles = sorted.map(profile => {
                     let syncId = typeof profile.syncId === "string" && profile.syncId
                         ? profile.syncId : createUserId();
                     while (usedSyncIds.has(syncId)) syncId = createUserId();
                     usedSyncIds.add(syncId);
-                    if (oldIdCounts.get(String(profile.id)) === 1) idMap.set(String(profile.id), id);
-                    profileKeyMap.set(syncId, id);
-                    return { ...profile, id, syncId };
+                    const number = Number(profile.id);
+                    const id = /^\d+$/.test(String(profile.id))
+                        && Number.isSafeInteger(number) && number > 0 && !usedProfileIds.has(number)
+                        ? number : null;
+                    if (id !== null) usedProfileIds.add(id);
+                    return { ...profile, id: id === null ? "" : String(id), syncId };
+                });
+                profiles.forEach((profile, index) => {
+                    if (!profile.id) {
+                        let number = 1;
+                        while (usedProfileIds.has(number)) number += 1;
+                        profile.id = String(number);
+                        usedProfileIds.add(number);
+                    }
+                    const oldProfile = sorted[index];
+                    if (oldIdCounts.get(String(oldProfile.id)) === 1) {
+                        idMap.set(String(oldProfile.id), profile.id);
+                    }
+                    profileKeyMap.set(profile.syncId, profile.id);
                 });
                 const nextAppointments = records.map(record => {
                     if (!record.profileId && !record.profileKey) return record;
@@ -7938,6 +7782,53 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     idMap,
                     profileKeyMap
                 };
+            }
+
+            function ensureProfilesForAppointments(state, records) {
+                let nextState = {
+                    ...state,
+                    profiles: state.profiles.map(profile => ({
+                        ...profile,
+                        members: [...(Array.isArray(profile.members) ? profile.members : [])]
+                    }))
+                };
+                const nextAppointments = [...records].sort((left, right) =>
+                    String(left.createdAt || "").localeCompare(String(right.createdAt || ""))
+                    || String(left.id).localeCompare(String(right.id)));
+                const updatedRecords = new Map();
+                for (const record of nextAppointments) {
+                    const name = String(record.nome || "").trim();
+                    const cpf = String(record.cpf || "").replace(/\D/g, "");
+                    const memberName = name || "Atendimento sem identificação";
+                    const hasIdentity = Boolean(name || cpf);
+                    const memberships = findProfileMemberships(record, nextState);
+                    const referencedProfile = nextState.profiles.find(profile =>
+                        profile.syncId === record.profileKey || profile.id === record.profileId);
+                    let profile = memberships.find(item => item.profile.id === referencedProfile?.id)?.profile
+                        || memberships[0]?.profile;
+                    if (!profile && referencedProfile) {
+                        profile = referencedProfile;
+                        if (hasIdentity || !profile.members.length) {
+                            profile.members.push(createProfileMember(memberName, cpf));
+                        }
+                        if (!profile.responsibleMemberId && profile.members.length) {
+                            profile.responsibleMemberId = profile.members[0].id;
+                        }
+                    }
+                    if (!profile) {
+                        const member = createProfileMember(memberName, cpf);
+                        const id = `new-${createUserId()}`;
+                        profile = makeProfile(member, id);
+                        nextState = { ...nextState, profiles: [...nextState.profiles, profile] };
+                    }
+                    updatedRecords.set(record.id, {
+                        ...record,
+                        profileId: profile.id,
+                        profileKey: profile.syncId
+                    });
+                }
+                const linkedRecords = records.map(record => updatedRecords.get(record.id) || record);
+                return renumberProfiles(nextState, linkedRecords);
             }
 
             async function saveProfileMutation(nextState, nextAppointments, undoable = true) {
@@ -8463,7 +8354,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 renderDashboard();
                 renderQueues();
                 renderHistory();
-                renderStaffHistory();
                 updateExportDates();
                 renderPaaHistory();
                 updateAdminOperationsStatus();
@@ -8545,6 +8435,22 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 return `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, "0")}`;
             }
 
+            function renderPaaMonthOptions(selectedMonth = "") {
+                const today = new Date();
+                let month = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+                const availableMonths = [];
+                for (let index = 0; index < 4; index += 1) {
+                    month = nextMonthKey(month);
+                    availableMonths.push(month);
+                }
+                const months = selectedMonth && !availableMonths.includes(selectedMonth)
+                    ? [selectedMonth, ...availableMonths.slice(0, 3)]
+                    : availableMonths;
+                paaMonthInput.innerHTML = `<option value="">Selecione o mês</option>${months.map(value =>
+                    `<option value="${value}">${escapeHtml(paaMonthLabel(value))}</option>`).join("")}`;
+                paaMonthInput.value = selectedMonth && months.includes(selectedMonth) ? selectedMonth : "";
+            }
+
             function renderPaaHistory() {
                 const monthKeys = [...new Set(paaRecords.map(record => record.month))].sort((a, b) => b.localeCompare(a));
                 const pendingSyncCount = paaRecords.filter(record => !record.googleSyncedAt
@@ -8612,7 +8518,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 paaCpfInput.value = formatCpf(record.cpf);
                 paaPhoneInput.value = formatPhone(record.telefone);
                 document.getElementById("paa-nationality").value = record.nacionalidade || "";
-                paaMonthInput.value = record.month;
+                renderPaaMonthOptions(record.month);
                 paaForm.querySelector('button[type="submit"]').textContent = "Salvar alterações";
                 document.getElementById("paa-cancel-edit").hidden = false;
                 paaFormStatus.textContent = `Editando o registro de ${record.nome}.`;
@@ -8623,7 +8529,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             function cancelPaaEdit() {
                 editingPaaRecordId = null;
                 paaForm.reset();
-                paaMonthInput.value = nextMonthKey(dateKey(new Date()).slice(0, 7));
+                renderPaaMonthOptions();
                 paaForm.querySelector('button[type="submit"]').textContent = "Registrar no PAA";
                 document.getElementById("paa-cancel-edit").hidden = true;
                 paaFormStatus.textContent = "Nome, CPF e mês são obrigatórios.";
@@ -8644,12 +8550,15 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     return;
                 }
                 if (record.googleSyncedAt && !record.googleSheetUnlinked && hasGoogleAppsScriptBridge()) {
+                    paaSyncInProgress = true;
                     try {
                         await callSyncBackend("deletePaaRecordFromSheet", record.id);
                     } catch (error) {
                         console.error("Falha ao excluir um registro do PAA no Google Sheets.", error);
                         paaSyncStatus.textContent = `Não foi possível excluir o registro da planilha: ${error.message}`;
                         return;
+                    } finally {
+                        paaSyncInProgress = false;
                     }
                 }
                 const updatedRecords = paaRecords.filter(item => item.id !== record.id);
@@ -8692,13 +8601,18 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 if (!hasGoogleAppsScriptBridge()) {
                     throw new Error("Configure e conecte o Apps Script nas Configurações para sincronizar a planilha.");
                 }
-                return callSyncBackend("savePaaRecordToSheet", {
-                    id: record.id,
-                    month: record.month,
-                    nome: record.nome,
-                    cpf: formatCpf(record.cpf),
-                    telefone: formatPhone(record.telefone)
-                });
+                paaSyncInProgress = true;
+                try {
+                    return await callSyncBackend("savePaaRecordToSheet", {
+                        id: record.id,
+                        month: record.month,
+                        nome: record.nome,
+                        cpf: formatCpf(record.cpf),
+                        telefone: formatPhone(record.telefone)
+                    });
+                } finally {
+                    paaSyncInProgress = false;
+                }
             }
 
             async function syncPendingPaaRecords() {
@@ -8757,6 +8671,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     ["Data e hora do atendimento", record => formatDateTime(record.createdAt)],
                     ["Nome", record => record.nome],
                     ["Endereço", record => formattedAddress(record)],
+                    ["ID do perfil", record => record.profileId ? `#${record.profileId}` : ""],
                     ["CPF", record => formatCpf(record.cpf)],
                     ["Telefone", record => formatPhone(record.telefone)],
                     ["Nacionalidade", record => record.nacionalidade ?? record.etnia ?? ""],
@@ -8780,9 +8695,9 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
 <Style ss:ID="Header"><Alignment ss:Vertical="Center" ss:WrapText="1"/><Font ss:FontName="Arial" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#1D5139" ss:Pattern="Solid"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#A8B8AA"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#A8B8AA"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#A8B8AA"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#A8B8AA"/></Borders></Style>
 <Style ss:ID="Cell"><Alignment ss:Vertical="Center" ss:WrapText="1"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#C7D1C9"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#C7D1C9"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#C7D1C9"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#C7D1C9"/></Borders></Style>
 </Styles>
-<Worksheet ss:Name="Atendimentos"><Table ss:ExpandedColumnCount="8" ss:ExpandedRowCount="${records.length + 3}" x:FullColumns="1" x:FullRows="1">
-<Column ss:Width="150"/><Column ss:Width="190"/><Column ss:Width="330"/><Column ss:Width="175"/><Column ss:Width="165"/><Column ss:Width="145"/><Column ss:Width="145"/><Column ss:Width="200"/>
-<Row ss:Height="32">${cell(title, "Title", " ss:MergeAcross=\"7\"")}</Row><Row ss:Height="10"/><Row ss:Height="32">${headers}</Row>${rows}
+<Worksheet ss:Name="Atendimentos"><Table ss:ExpandedColumnCount="9" ss:ExpandedRowCount="${records.length + 3}" x:FullColumns="1" x:FullRows="1">
+<Column ss:Width="150"/><Column ss:Width="190"/><Column ss:Width="330"/><Column ss:Width="100"/><Column ss:Width="175"/><Column ss:Width="165"/><Column ss:Width="145"/><Column ss:Width="145"/><Column ss:Width="200"/>
+<Row ss:Height="32">${cell(title, "Title", " ss:MergeAcross=\"8\"")}</Row><Row ss:Height="10"/><Row ss:Height="32">${headers}</Row>${rows}
 </Table><WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel"><PageSetup><Layout x:Orientation="Landscape"/></PageSetup><FitToPage/><Print><ValidPrinterInfo/><PaperSizeIndex>9</PaperSizeIndex><Scale>80</Scale></Print><Selected/><Panes><Pane><Number>3</Number><ActiveRow>3</ActiveRow><ActiveCol>0</ActiveCol></Pane></Panes><ProtectObjects>False</ProtectObjects><ProtectScenarios>False</ProtectScenarios></WorksheetOptions></Worksheet>
 </Workbook>`;
                 const blob = new Blob(["\uFEFF", worksheet], { type: "application/vnd.ms-excel;charset=utf-8;" });
@@ -8815,7 +8730,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const snapshot = createSyncSnapshot();
                 if (!snapshot.settings[STORAGE_TECHNICAL_E2EE]
                     && appointments.some(record => getAnnotationEntries(record, "assistencia").length)) {
-                    showToast("Configure a chave técnica antes de exportar anotações sensíveis.", "error");
+                    showToast("Não é possível exportar registros técnicos legados sem proteção.", "error");
                     return;
                 }
                 const backup = {
@@ -8836,7 +8751,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     inactivityYears
                 };
                 downloadJson(`cras-backup-${dateKey(new Date())}.json`, backup);
-                showToast("Backup do histórico, pessoas, anotações e configurações exportado.");
+                showToast("Backup do histórico, pessoas e configurações exportado.");
             }
 
             function validateBackup(backup) {
@@ -8929,6 +8844,11 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     if (record.technicalAnnotationsCiphertext !== undefined) {
                         validateTechnicalCiphertextEnvelope(record.technicalAnnotationsCiphertext);
                     }
+                    if (record.receptionObservation !== undefined
+                        && (typeof record.receptionObservation !== "string"
+                            || record.receptionObservation.length > 1000)) {
+                        throw new Error(`A observação da recepção do registro ${index + 1} está inválida.`);
+                    }
                     if (importedTechnicalE2EE && validatedAnnotations?.assistencia?.length) {
                         throw new Error(`O registro ${index + 1} contém anotações técnicas sem criptografia.`);
                     }
@@ -9002,6 +8922,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         id: record.id,
                         ...(record.profileId ? { profileId: record.profileId } : {}),
                         ...(record.profileKey ? { profileKey: record.profileKey } : {}),
+                        ...(record.receptionObservation !== undefined
+                            ? { receptionObservation: record.receptionObservation } : {}),
                         createdAt: record.createdAt,
                         nome: record.nome,
                         cpf: record.cpf,
@@ -9305,37 +9227,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         throw new Error("Este sistema exige backup técnico criptografado; o arquivo contém anotações técnicas legíveis.");
                     }
                     if (imported.importedTechnicalE2EE) {
-                        if (!activeTechnicalE2EE
-                            || JSON.stringify(canonicalSyncValue(activeTechnicalE2EE))
+                        if (activeTechnicalE2EE
+                            && JSON.stringify(canonicalSyncValue(activeTechnicalE2EE))
                                 !== JSON.stringify(canonicalSyncValue(imported.importedTechnicalE2EE))) {
                             throw new Error("A chave técnica deste backup não corresponde à configuração deste dispositivo. Para recuperar em outro computador, restaure o pacote completo do servidor.");
-                        }
-                        if (!technicalEncryptionKey || activeUser?.role !== "assistant") {
-                            throw new Error("Somente uma Técnica com a chave desbloqueada pode importar um backup técnico criptografado.");
-                        }
-                        const check = await decryptTechnicalValue(
-                            imported.importedTechnicalE2EE.keyCheck,
-                            technicalEncryptionKey,
-                            "key-check"
-                        );
-                        if (check !== "CRAS technical annotation key check v1") {
-                            throw new Error("A chave técnica atual não pode abrir este backup.");
-                        }
-                        for (const record of imported.importedAppointments) {
-                            if (!record.technicalAnnotationsCiphertext) continue;
-                            const entries = await decryptTechnicalValue(
-                                record.technicalAnnotationsCiphertext,
-                                technicalEncryptionKey,
-                                record.id
-                            );
-                            if (!Array.isArray(entries)) {
-                                throw new Error("O backup contém anotações técnicas inválidas.");
-                            }
-                            record.annotations = {
-                                ...getAppointmentAnnotations(record),
-                                assistencia: entries
-                            };
-                            delete record.technicalAnnotationsCiphertext;
                         }
                     }
                     const mergedProfileData = mergeBackupProfileState(imported.importedProfileState);
@@ -9444,7 +9339,9 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         imported.importedPaaRecords,
                         record => `${record.cpf}-${record.month}`
                     );
-                    const normalizedImport = renumberProfiles(mergedProfileData.state, mergedAppointments);
+                    const normalizedImport = ensureProfilesForAppointments(
+                        mergedProfileData.state, mergedAppointments
+                    );
                     mergedAppointments = normalizedImport.appointments;
                     const mergedProfileState = normalizedImport.state;
                     const newPaaRecords = imported.importedPaaRecords.filter(record =>
@@ -9534,24 +9431,26 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             }));
             addressInput.addEventListener("input", () => {
                 formatCapitalizedInput(addressInput);
-                const hasAddress = Boolean(addressInput.value.trim());
-                numberInput.required = hasAddress;
-                document.getElementById("numero-required").hidden = !hasAddress;
+                updateAppointmentAddressParts();
             });
             attachHistoryAutocomplete("nome", nameInput);
             attachHistoryAutocomplete("cpf", cpfInput);
             attachHistoryAutocomplete("telefone", phoneInput);
             attachHistoryAutocomplete("endereco", addressInput);
-            bindOptionCarouselSearch(routeCarousel, routeSearchInput, routeSearchEmpty);
             bindOptionCarouselSearch(nationalityCarousel, nationalitySearchInput, nationalitySearchEmpty);
+            nationalitySearchInput.addEventListener("keydown", event => {
+                if (event.key !== "Enter") return;
+                const firstVisible = [...nationalityCarousel.querySelectorAll("input[name='nacionalidade']")]
+                    .find(option => !option.closest(".route-option").hidden);
+                if (!firstVisible) return;
+                event.preventDefault();
+                setNationalitySelection(firstVisible.value);
+                closeNationalityOptions();
+            });
             routeTrigger.addEventListener("click", () => {
                 const opening = routeOptions.hidden;
                 routeOptions.hidden = !routeOptions.hidden;
                 routeTrigger.setAttribute("aria-expanded", String(!routeOptions.hidden));
-                if (opening) {
-                    routeSearchInput.value = "";
-                    filterOptionCarousel(routeCarousel, routeSearchInput, routeSearchEmpty);
-                }
             });
             document.getElementById("add-route-button").addEventListener("click", openRouteQueueDialog);
             newRouteInput.addEventListener("keydown", event => {
@@ -9642,7 +9541,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
 
             form.addEventListener("input", event => { if (event.isTrusted) lastFormActivityAt = Date.now(); }, true);
             form.addEventListener("change", event => { if (event.isTrusted) lastFormActivityAt = Date.now(); }, true);
-            paaMonthInput.value = nextMonthKey(dateKey(new Date()).slice(0, 7));
+            renderPaaMonthOptions();
             paaNameInput.addEventListener("input", () => {
                 paaNameInput.value = paaNameInput.value.replace(/[\p{N}]/gu, "");
                 formatCapitalizedInput(paaNameInput);
@@ -9689,7 +9588,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const wasEditing = Boolean(currentRecord);
                 cancelPaaEdit();
                 paaForm.reset();
-                paaMonthInput.value = month;
                 paaFormStatus.textContent = wasEditing
                     ? `Alterações salvas para ${paaMonthLabel(month)}.`
                     : `Registro salvo para ${paaMonthLabel(month)}.`;
@@ -9749,6 +9647,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
 
             form.addEventListener("submit", async event => {
                 event.preventDefault();
+                if (activeUser?.role === "assistant") {
+                    formStatus.textContent = "Técnicos não podem cadastrar atendimentos manualmente.";
+                    return;
+                }
                 try {
                     await refreshCurrentDay();
                 } catch (error) {
@@ -9759,10 +9661,17 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 }
                 nameInput.value = capitalizeInitialLetters(nameInput.value.trim().replace(/\s+/g, " "));
                 addressInput.value = capitalizeInitialLetters(addressInput.value.trim());
-                numberInput.value = numberInput.value.trim();
+                updateAppointmentAddressParts();
                 const selectedAssistant = form.querySelector("input[name='assistente']:checked");
                 const selectedRoutes = getSelectedRoutes();
                 updateAssistantRequirement();
+                if (!nationalityValue.value.trim()) {
+                    nationalityOptions.hidden = false;
+                    nationalityTrigger.setAttribute("aria-expanded", "true");
+                    formStatus.textContent = "Selecione uma nacionalidade.";
+                    nationalityTrigger.focus();
+                    return;
+                }
                 if (!form.reportValidity()) {
                     formStatus.textContent = selectedRoutes.some(route =>
                         getRouteQueueTags(route).includes(QUEUE_TAGS.assistencia)) && !selectedAssistant
@@ -9906,22 +9815,37 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 };
                 const explicitProfileId = document.getElementById("appointment-profile-id").value;
                 const matchingProfiles = findProfileMemberships(enteredPerson);
-                const linkedProfileId = explicitProfileId
-                    || (editingAppointmentId
-                        ? currentRecord?.profileId || ""
-                        : matchingProfiles.length === 1 ? matchingProfiles[0].profile.id : "");
-                const linkedProfile = profileState.profiles.find(profile => profile.id === linkedProfileId);
+                let linkedProfileId = explicitProfileId
+                    || (editingAppointmentId ? currentRecord?.profileId || "" : "");
+                let nextProfileState = profileState;
+                if (!linkedProfileId && matchingProfiles.length === 1) {
+                    linkedProfileId = matchingProfiles[0].profile.id;
+                } else if (!linkedProfileId && matchingProfiles.length > 1) {
+                    formStatus.textContent = "A pessoa aparece em mais de um perfil. Resolva a duplicidade antes de registrar o atendimento.";
+                    showToast("Resolva a duplicidade de perfis antes de registrar este atendimento.");
+                    return;
+                } else if (!linkedProfileId) {
+                    const member = createProfileMember(enteredPerson.nome, enteredPerson.cpf);
+                    linkedProfileId = `new-${createUserId()}`;
+                    nextProfileState = {
+                        ...profileState,
+                        profiles: [...profileState.profiles, makeProfile(member, linkedProfileId)]
+                    };
+                }
+                const linkedProfile = nextProfileState.profiles.find(profile => profile.id === linkedProfileId);
                 const recordData = {
                     id: editingAppointmentId || (window.crypto && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`),
                     createdAt: appointmentTimestamp,
                     nome: nameInput.value,
                     cpf: cpfInput.value.replace(/\D/g, ""),
                     telefone: phoneInput.value.replace(/\D/g, ""),
-                    endereco: addressInput.value,
-                    numero: numberInput.value,
+                    ...parseCombinedAddress(addressInput.value),
                     nacionalidade: nationalityValue.value,
                     profileId: linkedProfileId,
                     profileKey: linkedProfile?.syncId || "",
+                    receptionObservation: activeUser?.role === "reception"
+                        ? receptionObservationInput.value.trim()
+                        : currentRecord?.receptionObservation || "",
                     assistente: assistantUser?.name || "",
                     cadastradora: caseworkerUser?.name || "",
                     encaminhamentos: activeServices.map(service => service.route),
@@ -9975,9 +9899,12 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 } else {
                     nextAppointments = [...appointments, recordData];
                 }
-                if (!await saveAppointmentAndPeople(nextAppointments, nextPeople)) return;
-                appointments = nextAppointments;
+                const saved = await saveAppointmentAndPeople(nextAppointments, nextPeople, nextProfileState);
+                if (!saved) return;
+                appointments = saved.appointments;
                 people = nextPeople;
+                profileState = saved.state;
+                const savedRecord = appointments.find(record => record.id === recordData.id);
                 if (!editingAppointmentId) {
                     try {
                         const draftKey = appointmentDraftKey();
@@ -9992,7 +9919,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 if (previousRecord) setHistoryUndoAction({ type: "edit", record: previousRecord });
                 const successText = editingAppointmentId
                     ? `Atendimento atualizado às ${formatDateTime(recordData.createdAt)}.`
-                    : `Atendimento salvo às ${formatDateTime(recordData.createdAt)}${recordData.profileId ? ` - Perfil #${recordData.profileId}` : ""}.`;
+                    : `Atendimento salvo às ${formatDateTime(recordData.createdAt)}${savedRecord?.profileId ? ` - Perfil #${savedRecord.profileId}` : ""}.`;
                 resetFormState();
                 if (["assistant", "caseworker"].includes(activeUser?.role)) {
                     formTitle.textContent = "Registrar atendimento manual";
@@ -10011,6 +9938,26 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     historyPage = 0;
                     renderHistory();
                 });
+            });
+            document.querySelectorAll(".history-column-filter-button").forEach(button => {
+                button.addEventListener("click", () => {
+                    if (!document.getElementById("history-filter-popover").hidden
+                        && historyActiveColumn === button.dataset.historyColumn) {
+                        closeHistoryFilterPopover();
+                    } else {
+                        openHistoryFilterPopover(button.dataset.historyColumn, button);
+                    }
+                });
+            });
+            document.addEventListener("click", event => {
+                if (event.target.closest("#history-filter-popover, .history-column-filter-button")) return;
+                closeHistoryFilterPopover();
+            });
+            document.addEventListener("keydown", event => {
+                if (event.key === "Escape"
+                    && !document.getElementById("history-filter-popover").hidden) {
+                    closeHistoryFilterPopover(true);
+                }
             });
             document.getElementById("quick-new-appointment").addEventListener("click", () => {
                 selectMainTab("attendance");
@@ -10122,21 +10069,11 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 historyPage += 1;
                 renderHistory();
             });
-            staffHistorySearch.addEventListener("input", () => {
-                staffHistoryPage = 0;
-                renderStaffHistory();
-            });
-            document.getElementById("staff-history-previous-page").addEventListener("click", () => {
-                if (staffHistoryPage === 0) return;
-                staffHistoryPage -= 1;
-                renderStaffHistory();
-            });
-            document.getElementById("staff-history-next-page").addEventListener("click", () => {
-                staffHistoryPage += 1;
-                renderStaffHistory();
-            });
             document.getElementById("report-generate").addEventListener("click", generateCustomReport);
             document.getElementById("report-export-ods").addEventListener("click", exportCustomReportToOds);
+            document.querySelectorAll("input[name='report-column']").forEach(input =>
+                input.addEventListener("change", updateReportColumnOptions));
+            updateReportColumnOptions();
             document.getElementById("history-undo").addEventListener("click", undoHistoryAction);
             document.addEventListener("keydown", event => {
                 if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.repeat) return;
@@ -10188,9 +10125,14 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             });
             document.getElementById("clear-filters").addEventListener("click", () => {
                 document.querySelectorAll(".filter-panel input, .filter-panel select").forEach(control => { control.value = ""; });
+                historyColumnFilters = {};
+                historySortDirections = {};
+                historySortPriority = [];
+                historyActiveColumn = "";
+                closeHistoryFilterPopover();
                 historyPage = 0;
                 renderHistory();
-                document.getElementById("filter-date").focus();
+                document.getElementById("history-quick-search").focus();
             });
 
             const exportMenu = document.getElementById("export-menu");
@@ -10228,9 +10170,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             backupFile.addEventListener("change", async () => importBackup(backupFile.files[0]));
             const serverTransferFile = document.getElementById("server-transfer-file");
             const serverTransferStatus = document.getElementById("server-transfer-status");
-            document.getElementById("technical-key-reset").addEventListener("click", () => {
-                void resetTechnicalKey();
-            });
             document.getElementById("server-transfer-export").addEventListener("click", async event => {
                 const button = event.currentTarget;
                 button.disabled = true;
@@ -10570,27 +10509,30 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 }
             });
 
-            const tutorialSteps = [
-                { selector: "#form-title", title: "Comece por aqui", description: "Este formulário registra os atendimentos. Preencha os dados da pessoa e as informações do atendimento; os campos com * são obrigatórios." },
-                { selector: "#nome", title: "Informe nome e CPF", description: "Digite o nome sem números e o CPF com seus 11 dígitos. A pontuação do CPF é preenchida automaticamente. Os dois campos são obrigatórios." },
-                { selector: "#telefone", title: "Adicione um telefone", description: "O telefone é opcional. Se informar, digite os números incluindo o DDD." },
-                { selector: "#endereco", title: "Registre o endereço", description: "O endereço também é opcional. Se preenchê-lo, o número do imóvel passa a ser obrigatório; use “s/n” se não houver número." },
-                { selector: "#nationality-trigger", title: "Informe a nacionalidade", description: "A nacionalidade é opcional. Escolha uma opção, selecione “Não informada” ou adicione outra nacionalidade no topo da lista. Pesquise pelo campo ou clique na lista e digite; acentos, espaços e pontuação são ignorados." },
-                { selector: "#date-disclosure summary", title: "Informe quando aconteceu", description: "Normalmente, o registro usa a data e a hora atuais. Para registrar um atendimento feito no papel, abra esta opção e informe quando ele ocorreu." },
-                { selector: "#route-trigger", title: "Escolha o encaminhamento", description: "Abra as opções e selecione o encaminhamento adequado. Pesquise pelo campo ou clique na lista e digite; acentos, espaços e pontuação são ignorados. Para “Atendimento Técnico”, também é necessário selecionar o técnico responsável." },
-                { selector: "#add-route-form", title: "Cadastre outro encaminhamento", description: "Se a opção desejada não estiver na lista, digite o nome e clique em Adicionar. No pop-up, escolha as filas associadas: 1 para Atendimento Técnico, 2 para Cadastro Único, ambas podem ser combinadas, e 3 para Nenhum." },
-                { selector: "#assistant-choices", title: "Selecione o técnico", description: "Escolha quem realizou o atendimento. Clique novamente na pessoa selecionada para desmarcá-la. A seleção é obrigatória para o encaminhamento “Atendimento Técnico” e opcional nos demais." },
-                { selector: "#appointment-form button[type='submit']", title: "Salve o registro", description: "Confira os dados e clique em Registrar atendimento. O registro fica salvo neste navegador e aparece no histórico." },
-                { selector: "#dashboard-title", title: "Acompanhe os atendimentos do dia", description: "Este painel mostra somente o total de hoje e a quantidade por técnico. Atendimentos registrados com datas anteriores não entram nessa contagem." },
-                { selector: ".queue-dashboards", title: "Controle as filas", description: "No Cadastro Único, as cadastradoras recebem um aviso após 25 minutos. No Atendimento Técnico, somente a pessoa responsável recebe um aviso após 15 minutos; o atendimento encerra automaticamente 10 minutos após ser iniciado. A recepção não recebe esses avisos. Se estiver preenchendo o formulário, o aviso aguarda 2 minutos sem atividade." },
-                { selector: ".filter-panel", title: "Encontre um registro", description: "No histórico, filtre por data, nome, endereço, CPF, telefone, técnico ou encaminhamento. Você pode combinar vários filtros." },
-                { selector: "#clear-filters", title: "Limpe os filtros", description: "Clique em Limpar filtros para remover todos os critérios e voltar a ver o histórico completo." },
-                { selector: "#report-menu summary", title: "Monte uma tabela por período", description: "Escolha as datas inicial e final, filtre por técnico se desejar e marque as colunas que quer incluir. Exporte a tabela em .ods ou clique novamente neste título para recolhê-la." },
-                { selector: "#export-toggle", title: "Abra Exportação", description: "Clique em Exportação para acessar as opções de planilha e de backup do histórico." },
-                { selector: "#spreadsheet-export-title", title: "Exporte para planilha", description: "Exporte o último dia com registros, escolha uma data ou mês específico, ou exporte todos os atendimentos. O arquivo pode ser aberto no Excel." },
-                { selector: "#json-export-title", title: "Exporte ou importe o histórico", description: "Exporte um backup JSON para guardar uma cópia do histórico, das pessoas e seus IDs, das anotações, dos técnicos, dos encaminhamentos e das preferências. Ao importar, novos registros e cadastros são mesclados; o que já está salvo e suas preferências são preservados." },
-                { selector: "#accessibility-toggle", title: "Ajuste a acessibilidade", description: "Abra este menu para alternar entre os modos claro e escuro, aumentar a fonte, ocultar os textos explicativos ou ativar o preenchimento automático dos dados do histórico." }
+            const tutorialStepsForRole = [
+                { selector: "#dashboard-title", title: "Suas tarefas no CRAS", description: "O tutorial mostra as tarefas e ferramentas disponíveis para sua função." },
+                { selector: "#form-title", title: "Registrar atendimentos", roles: ["admin", "caseworker", "reception", "intern"], description: "Preencha os dados pessoais e do atendimento. Técnicos trabalham pela fila e não cadastram atendimentos manualmente." },
+                { selector: "#nome", title: "Informe nome e CPF", roles: ["admin", "caseworker", "reception", "intern"], description: "Digite o nome e o CPF. A pontuação do CPF é preenchida automaticamente; ambos são obrigatórios." },
+                { selector: "#telefone", title: "Adicione um telefone", roles: ["admin", "caseworker", "reception", "intern"], description: "Telefone é opcional. Se informar, digite os números incluindo o DDD." },
+                { selector: "#endereco", title: "Endereço e número juntos", roles: ["admin", "caseworker", "reception", "intern"], description: "Use um só campo. Digite endereço, vírgula e número; complemento também pode vir depois da vírgula. Exemplo: Rua A, 12, fundos." },
+                { selector: "#nationality-trigger", title: "Nacionalidade obrigatória", roles: ["admin", "caseworker", "reception", "intern"], description: "Escolha ao menos uma opção. Brasileiro aparece primeiro; ao pesquisar e pressionar Enter, a primeira opção encontrada é selecionada." },
+                { selector: "#date-disclosure summary", title: "Data do atendimento", roles: ["admin", "caseworker", "reception", "intern"], description: "Por padrão, usa a data e hora atuais. Abra esta opção para registrar um atendimento feito anteriormente." },
+                { selector: "#route-trigger", title: "Escolha o encaminhamento", roles: ["admin", "caseworker", "reception", "intern"], description: "Todas as opções ficam visíveis em cartões. Selecione uma ou mais; para Atendimento Técnico, escolha também quem atenderá." },
+                { selector: "#add-route-form", title: "Cadastre encaminhamentos", roles: ["admin", "reception", "intern"], description: "Se necessário, adicione uma opção e defina se ela vai para a fila técnica, para Cadastro Único, para ambas ou para nenhuma." },
+                { selector: "#assistant-choices", title: "Atribua o atendimento", roles: ["admin", "reception", "intern"], description: "Selecione o técnico para encaminhamentos técnicos. A atribuição coloca o atendimento na fila correspondente." },
+                { selector: "#appointment-form button[type='submit']", title: "Salve o atendimento", roles: ["admin", "caseworker", "reception", "intern"], description: "Confira e salve. O sistema cria ou localiza o perfil familiar e mostra seu ID na fila." },
+                { selector: ".queue-dashboards", title: "Trabalhe pelas filas", roles: ["assistant", "caseworker"], description: "Técnicos atendem pela fila técnica e podem gerenciar integrantes do perfil. Cadastradoras atuam na fila de Cadastro Único." },
+                { selector: "#profiles-tab", title: "Perfis familiares", description: "Consulte o histórico e os integrantes por perfil. Os IDs são numéricos e o menor número livre é reutilizado quando um perfil deixa de existir." },
+                { selector: "#paa-tab", title: "Cadastro do PAA", description: "Selecione manualmente um dos próximos quatro meses. O sistema não avança o mês automaticamente; registros podem ser sincronizados com a planilha Google." },
+                { selector: ".history-record-table", title: "Pesquise no histórico", roles: ["admin", "reception", "intern"], description: "Clique no título de uma coluna para abrir a lupa, pesquisar e ordenar. Filtros de colunas diferentes são combinados; a última coluna escolhida fica destacada e tem prioridade de ordenação." },
+                { selector: "#report-menu summary", title: "Exporte uma tabela personalizada", roles: ["admin", "reception", "intern"], description: "Escolha o período e filtre por atendente, encaminhamento, nome ou ID do perfil. Desmarque nomes de colunas para ocultá-las; exporte o resultado em ODS." },
+                { selector: "#export-toggle", title: "Planilhas e backups", roles: ["admin", "reception", "intern"], description: "Exporte atendimentos por dia, mês ou todos. Também é possível criar e restaurar um backup JSON." },
+                { selector: "#dashboard-customize-toggle", title: "Personalize o sistema", description: "Escolha quais cartões aparecem no painel e altere a ordem. Nas configurações, ajuste tema, contraste, tamanho da fonte e outras preferências." },
+                { selector: "#accessibility-toggle", title: "Preferências e acessibilidade", description: "Abra as configurações para personalizar tema, contraste, tamanho da fonte, animações e textos explicativos." },
+                { selector: "#sync-indicator", title: "Erros e sincronização", description: "Se houver falha de sincronização, os dados continuam salvos localmente. Confira a mensagem de status, a conexão de rede e o servidor central em Configurações; tente sincronizar novamente após corrigir." },
+                { selector: "#check-updates-btn", title: "Atualizações", description: "O sistema verifica novas versões automaticamente. Ao receber o aviso, escolha Atualizar ou adiar por 10 minutos. Sem resposta, a atualização começa em 3 minutos; o sistema aguarda tarefas em andamento e reabre o aplicativo ao terminar." }
             ];
+            let tutorialSteps = tutorialStepsForRole;
             const tutorialCard = document.getElementById("tutorial-card");
             const tutorialOverlay = document.getElementById("tutorial-overlay");
             let tutorialIndex = 0;
@@ -10616,11 +10558,26 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 if (tutorialTarget) tutorialTarget.classList.remove("tutorial-target");
                 tutorialIndex = index;
                 const step = tutorialSteps[tutorialIndex];
-                const needsAccessibilityMenu = step.selector === "#accessibility-toggle";
+                const needsAccessibilityMenu = step.selector === "#accessibility-toggle"
+                    || step.selector === "#check-updates-btn";
                 const needsExportMenu = step.selector === "#spreadsheet-export-title" || step.selector === "#json-export-title";
                 const needsRouteOptions = step.selector === "#add-route-form";
                 const needsNationalityOptions = step.selector === "#nationality-trigger";
                 const needsReportMenu = step.selector === "#report-menu summary";
+                if (step.selector === ".queue-dashboards"
+                    || activeUser?.role === "caseworker"
+                        && ["#form-title", "#nome", "#telefone", "#endereco", "#nationality-trigger",
+                            "#date-disclosure summary", "#route-trigger", "#appointment-form button[type='submit']"]
+                            .includes(step.selector)) {
+                    selectMainTab("queues");
+                } else if (step.selector === "#profiles-tab") {
+                    selectMainTab("profiles");
+                } else if (step.selector === "#paa-tab") {
+                    selectMainTab("paa");
+                } else if ([".history-record-table", "#report-menu summary", "#export-toggle"]
+                    .includes(step.selector) && !attendanceTab.hidden) {
+                    selectMainTab("attendance");
+                }
                 const accessibilityMenu = document.getElementById("accessibility-menu");
                 const exportMenu = document.getElementById("export-menu");
                 const routeOptions = document.getElementById("route-options");
@@ -10648,7 +10605,24 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 document.getElementById("tutorial-next").focus();
             }
 
-            document.getElementById("tutorial-start").addEventListener("click", () => showTutorialStep(0));
+            document.getElementById("tutorial-start").addEventListener("click", () => {
+                const role = activeUser?.role || "";
+                tutorialSteps = tutorialStepsForRole.filter(step =>
+                    (!step.roles || step.roles.includes(role))
+                    && (step.selector !== "#paa-tab" || preferences.paaEnabled));
+                const roleTaskDescriptions = {
+                    admin: "Admin gerencia usuários e configurações, registra atendimentos e acompanha os dados do CRAS.",
+                    assistant: "Técnicos trabalham pela fila técnica, atendem as pastas atribuídas e podem atualizar os integrantes do perfil familiar.",
+                    caseworker: "Cadastradoras registram atendimentos e trabalham pela fila de Cadastro Único.",
+                    reception: "A Recepção registra atendimentos, encaminha pastas e pode deixar uma observação para quem receber o atendimento.",
+                    intern: "Estagiários apoiam a recepção, acompanham as filas e podem retirar pastas sem iniciar o atendimento."
+                };
+                tutorialSteps[0] = {
+                    ...tutorialSteps[0],
+                    description: roleTaskDescriptions[role] || tutorialSteps[0].description
+                };
+                showTutorialStep(0);
+            });
             document.getElementById("tutorial-close").addEventListener("click", closeTutorial);
             document.getElementById("tutorial-previous").addEventListener("click", () => {
                 if (tutorialIndex > 0) showTutorialStep(tutorialIndex - 1);
@@ -10749,60 +10723,185 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             };
 
             const checkUpdatesBtn = document.getElementById("check-updates-btn");
-            if (checkUpdatesBtn) {
-                checkUpdatesBtn.addEventListener("click", async () => {
-                    const statusBadge = document.getElementById("update-status-badge");
-                    const actionArea = document.getElementById("update-action-area");
-                    checkUpdatesBtn.disabled = true;
-                    statusBadge.hidden = false;
-                    statusBadge.className = "update-badge update-badge-checking";
-                    statusBadge.textContent = "Consultando atualizações no GitHub…";
-                    if (actionArea) actionArea.hidden = true;
+            const updatePromptOverlay = document.getElementById("update-prompt-overlay");
+            const updatePromptStatus = document.getElementById("update-prompt-status");
+            let pendingUpdateVersion = "";
+            let handledUpdateVersion = "";
+            let updatePromptTimer = null;
+            let updateCountdownTimer = null;
+            let deferredUpdateTimer = null;
+            let updateIdleTimer = null;
+            let updateInProgress = false;
 
-                    try {
-                        const res = await fetch("/api/check-update", { cache: "no-store" });
-                        if (!res.ok) throw new Error("Não foi possível conectar ao verificador.");
-                        const data = await res.json();
-                        const versionBadge = document.getElementById("current-app-version-badge");
-                        if (versionBadge && data.currentVersion) {
-                            versionBadge.textContent = `v${data.currentVersion}`;
-                        }
+            function setUpdateStatus(message, style = "available") {
+                const status = document.getElementById("update-status-badge");
+                status.hidden = !message;
+                status.className = `update-badge update-badge-${style}`;
+                status.textContent = message;
+            }
 
-                        if (data.hasUpdate) {
-                            statusBadge.className = "update-badge update-badge-available";
-                            statusBadge.textContent = `Nova versão ${data.latestVersion} disponível!`;
-                            if (actionArea) {
-                                actionArea.hidden = false;
-                                actionArea.innerHTML = `
-                                    <button class="button-primary" id="btn-run-update" type="button" style="width: 100%; margin-top: 8px;">
-                                        ⬇️ Baixar e Instalar v${data.latestVersion}
-                                    </button>
-                                `;
-                                document.getElementById("btn-run-update").onclick = async () => {
-                                    if (!window.confirm(`Deseja baixar e instalar a versão ${data.latestVersion}? O aplicativo será reiniciado.`)) return;
-                                    statusBadge.textContent = "Baixando atualização… Aguarde alguns segundos.";
-                                    try {
-                                        const postRes = await fetch("/api/apply-update", { method: "POST", cache: "no-store" });
-                                        const postData = await postRes.json();
-                                        if (!postRes.ok) throw new Error(postData.error || "Erro ao aplicar.");
-                                        statusBadge.textContent = postData.message || "Atualização concluída. Reiniciando…";
-                                    } catch (err) {
-                                        statusBadge.className = "update-badge update-badge-error";
-                                        statusBadge.textContent = `Erro: ${err.message}`;
-                                    }
-                                };
-                            }
-                        } else {
-                            statusBadge.className = "update-badge update-badge-latest";
-                            statusBadge.textContent = `Você está na versão mais recente (${data.currentVersion ? 'v' + data.currentVersion : 'atualizada'}).`;
-                        }
-                    } catch (err) {
-                        statusBadge.className = "update-badge update-badge-error";
-                        statusBadge.textContent = `Não foi possível verificar: ${err.message}`;
-                    } finally {
-                        checkUpdatesBtn.disabled = false;
+            function clearUpdateTimers() {
+                window.clearTimeout(updatePromptTimer);
+                window.clearInterval(updateCountdownTimer);
+                window.clearTimeout(deferredUpdateTimer);
+                window.clearTimeout(updateIdleTimer);
+                updatePromptTimer = null;
+                updateCountdownTimer = null;
+                deferredUpdateTimer = null;
+                updateIdleTimer = null;
+            }
+
+            function isApplicationBusyForUpdate() {
+                const activeDialog = [
+                    tutorialCard,
+                    document.getElementById("route-queue-overlay"),
+                    document.getElementById("queue-followup-overlay"),
+                    document.getElementById("delete-confirm-overlay"),
+                    document.getElementById("dashboard-customizer"),
+                    document.getElementById("assistant-admin-overlay")
+                ].some(element => element && !element.hidden);
+                const recentlyActive = Date.now() - lastUserActivityAt < 30_000;
+                const formRecentlyActive = !attendancePanel.hidden
+                    && lastFormActivityAt > 0
+                    && Date.now() - lastFormActivityAt < 120_000;
+                return syncInProgress || syncStartupInProgress || paaSyncInProgress
+                    || Boolean(activeTechnicalSession)
+                    || activeDialog || recentlyActive || formRecentlyActive;
+            }
+
+            async function applyAvailableUpdate() {
+                if (updateInProgress) return;
+                updateInProgress = true;
+                clearUpdateTimers();
+                updatePromptOverlay.hidden = false;
+                updatePromptStatus.textContent = "Baixando e preparando a atualização. Não feche o aplicativo…";
+                document.getElementById("update-now").disabled = true;
+                document.getElementById("update-later").disabled = true;
+                setUpdateStatus("Baixando e preparando a atualização…", "checking");
+                try {
+                    const response = await fetch("/api/apply-update", {
+                        method: "POST",
+                        cache: "no-store"
+                    });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.error || "Não foi possível aplicar a atualização.");
+                    updatePromptStatus.textContent =
+                        "Instalação pronta. O aplicativo será fechado e reaberto automaticamente.";
+                    setUpdateStatus("Instalação pronta. Reiniciando…", "checking");
+                } catch (error) {
+                    console.error("Não foi possível aplicar a atualização.", error);
+                    updateInProgress = false;
+                    handledUpdateVersion = "";
+                    updatePromptStatus.textContent = `Falha ao atualizar: ${error.message}`;
+                    document.getElementById("update-now").disabled = false;
+                    document.getElementById("update-later").disabled = false;
+                    setUpdateStatus(`Não foi possível atualizar: ${error.message}`, "error");
+                }
+            }
+
+            function scheduleUpdateWhenIdle() {
+                window.clearTimeout(updateIdleTimer);
+                updateIdleTimer = null;
+                if (updateInProgress) return;
+                if (isApplicationBusyForUpdate()) {
+                    if (updatePromptStatus) {
+                        updatePromptStatus.textContent =
+                            "Atualização programada. Aguardando a atividade atual terminar…";
                     }
-                });
+                    updateIdleTimer = window.setTimeout(scheduleUpdateWhenIdle, 5000);
+                    return;
+                }
+                void applyAvailableUpdate();
+            }
+
+            function showUpdatePrompt(version) {
+                if (!version || handledUpdateVersion === version) return;
+                if (pendingUpdateVersion === version && !updatePromptOverlay.hidden) return;
+                clearUpdateTimers();
+                pendingUpdateVersion = version;
+                document.getElementById("update-prompt-description").textContent =
+                    `A versão ${version} está disponível. O aplicativo será atualizado e reaberto automaticamente.`;
+                updatePromptStatus.textContent =
+                    "Se não escolher uma opção, a atualização começará automaticamente em 3 minutos.";
+                updatePromptOverlay.hidden = false;
+                document.getElementById("update-now").disabled = false;
+                document.getElementById("update-later").disabled = false;
+                document.getElementById("update-now").focus();
+                const deadline = Date.now() + 180_000;
+                updateCountdownTimer = window.setInterval(() => {
+                    const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+                    const minutes = Math.floor(remaining / 60);
+                    const seconds = String(remaining % 60).padStart(2, "0");
+                    if (!updateInProgress && !updateIdleTimer) {
+                        updatePromptStatus.textContent =
+                            `Atualização automática em ${minutes}:${seconds}, se nenhuma opção for escolhida.`;
+                    }
+                }, 1000);
+                updatePromptTimer = window.setTimeout(() => {
+                    handledUpdateVersion = version;
+                    scheduleUpdateWhenIdle();
+                }, 180_000);
+            }
+
+            async function checkForUpdates(manual = false) {
+                if (!window.CRASDesktop) return;
+                const actionArea = document.getElementById("update-action-area");
+                if (manual) {
+                    checkUpdatesBtn.disabled = true;
+                    setUpdateStatus("Consultando atualizações no GitHub…", "checking");
+                }
+                try {
+                    const response = await fetch("/api/check-update", { cache: "no-store" });
+                    const data = await response.json();
+                    if (!response.ok) throw new Error(data.error || "Não foi possível conectar ao verificador.");
+                    const versionBadge = document.getElementById("current-app-version-badge");
+                    if (versionBadge && data.currentVersion) versionBadge.textContent = `v${data.currentVersion}`;
+                    if (data.hasUpdate) {
+                        pendingUpdateVersion = data.latestVersion;
+                        setUpdateStatus(`Nova versão ${data.latestVersion} disponível!`, "available");
+                        actionArea.hidden = false;
+                        actionArea.innerHTML = `<button class="button-primary" id="btn-run-update" type="button" style="width:100%;margin-top:8px">Atualizar</button>`;
+                        document.getElementById("btn-run-update").addEventListener("click", () => {
+                            handledUpdateVersion = data.latestVersion;
+                            void applyAvailableUpdate();
+                        });
+                        showUpdatePrompt(data.latestVersion);
+                    } else if (manual) {
+                        actionArea.hidden = true;
+                        setUpdateStatus(
+                            `Você está na versão mais recente (v${data.currentVersion || "atualizada"}).`,
+                            "latest"
+                        );
+                    }
+                } catch (error) {
+                    console.error("Não foi possível verificar atualizações.", error);
+                    if (manual) setUpdateStatus(`Não foi possível verificar: ${error.message}`, "error");
+                } finally {
+                    if (manual) checkUpdatesBtn.disabled = false;
+                }
+            }
+
+            if (checkUpdatesBtn) {
+                checkUpdatesBtn.addEventListener("click", () => void checkForUpdates(true));
+            }
+            document.getElementById("update-now").addEventListener("click", () => {
+                handledUpdateVersion = pendingUpdateVersion;
+                void applyAvailableUpdate();
+            });
+            document.getElementById("update-later").addEventListener("click", () => {
+                handledUpdateVersion = pendingUpdateVersion;
+                updatePromptOverlay.hidden = true;
+                clearUpdateTimers();
+                setUpdateStatus("Atualização programada para daqui a 10 minutos.", "available");
+                deferredUpdateTimer = window.setTimeout(scheduleUpdateWhenIdle, 600_000);
+            });
+            document.addEventListener("pointerdown", () => { lastUserActivityAt = Date.now(); }, true);
+            document.addEventListener("keydown", () => { lastUserActivityAt = Date.now(); }, true);
+            document.addEventListener("input", () => { lastUserActivityAt = Date.now(); }, true);
+            document.addEventListener("change", () => { lastUserActivityAt = Date.now(); }, true);
+            if (window.CRASDesktop) {
+                window.setTimeout(() => void checkForUpdates(), 8000);
+                window.setInterval(() => void checkForUpdates(), 30 * 60 * 1000);
             }
 
             await processQueueTimers();

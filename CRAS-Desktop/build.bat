@@ -10,6 +10,7 @@ if errorlevel 1 exit /b 1
 
 python -m PyInstaller --noconfirm --clean --onefile --windowed ^
   --name CRAS-Desktop ^
+  --icon "app-icon.ico" ^
   --collect-all webview ^
   --collect-all truststore ^
   --collect-all zeroconf ^

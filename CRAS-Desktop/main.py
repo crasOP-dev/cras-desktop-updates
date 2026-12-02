@@ -289,7 +289,11 @@ try {{
         throw "Não foi possível instalar o executável atualizado."
     }}
     Write-UpdateLog "Executável substituído. Abrindo a nova versão."
-    Start-Process -FilePath $target
+    $newProcess = Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru
+    if (-not $newProcess) {{
+        throw "O Windows não confirmou a abertura da nova versão."
+    }}
+    Write-UpdateLog "Nova versão iniciada (PID $($newProcess.Id))."
     Write-UpdateLog "Atualização concluída."
     try {{
         Remove-Item -LiteralPath $backup, $source -Force
@@ -511,6 +515,11 @@ def validate_snapshot(snapshot: object) -> dict:
                 validate_annotations(item["annotations"])
             if collection == "appointments" and "technicalAnnotationsCiphertext" in item:
                 validate_technical_ciphertext(item["technicalAnnotationsCiphertext"])
+            if collection == "appointments" and "receptionObservation" in item and (
+                not isinstance(item["receptionObservation"], str)
+                or len(item["receptionObservation"]) > 1000
+            ):
+                raise ValueError("A observação da recepção está inválida.")
             seen.add(item["id"])
     seen_people: set[str] = set()
     for person in snapshot["people"]:
@@ -3211,6 +3220,12 @@ class CRASRequestHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
+                if not getattr(sys, "frozen", False) or os.name != "nt":
+                    self.send_json(200, {
+                        "hasUpdate": False,
+                        "currentVersion": app_version(),
+                    }, self.headers.get("Origin"))
+                    return
                 release = latest_release()
                 current = app_version()
                 if release:
@@ -3830,8 +3845,6 @@ def main() -> None:
         name="cras-auto-backup",
         daemon=True,
     ).start()
-    if check_for_update():
-        return
     mobile_ca_path = None
     mobile_cert_path = None
     mobile_key_path = None

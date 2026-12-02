@@ -73,7 +73,7 @@
             <div class="welcome-logo login-logo" aria-hidden="true"><span>C</span><span>R</span><span>A</span><span>S</span></div>
             <p class="eyebrow">Acesso ao CRAS Desktop</p>
             <h1 id="user-login-title">Identifique-se para iniciar</h1>
-            <p>Selecione seu nome. No primeiro acesso, crie uma senha individual.</p>
+            <p>Selecione seu nome. Senha é solicitada apenas para administradores.</p>
             <label class="field-label" for="login-user">Nome do usuário</label>
             <input class="text-input" id="login-user" type="text" list="login-user-list" maxlength="60"
                 autocomplete="name" required>
@@ -88,11 +88,11 @@
             </select>
             <div id="login-password-wrap" hidden>
                 <label class="field-label" id="login-password-label" for="login-password">Senha individual</label>
-                <input class="text-input" id="login-password" type="password" minlength="8" maxlength="128"
+                <input class="text-input" id="login-password" type="password" minlength="4" maxlength="128"
                     autocomplete="current-password">
                 <div id="login-password-confirm-wrap" hidden>
                     <label class="field-label" for="login-password-confirm">Confirme sua senha</label>
-                    <input class="text-input" id="login-password-confirm" type="password" minlength="8"
+                    <input class="text-input" id="login-password-confirm" type="password" minlength="4"
                         maxlength="128" autocomplete="new-password">
                 </div>
                 <button class="button-secondary login-server-password-toggle" id="login-server-password-toggle"
@@ -250,8 +250,6 @@
                             <button class="button-secondary" id="admin-operations-refresh" type="button">Atualizar e sincronizar</button>
                             <button class="button-secondary" id="server-transfer-export" type="button">Exportar pacote para trocar o servidor</button>
                             <button class="button-secondary" id="server-transfer-import" type="button">Restaurar pacote neste computador</button>
-                            <button class="button-secondary" id="technical-key-reset" type="button" hidden>Redefinir chave técnica perdida</button>
-                            <p class="hint" id="technical-key-reset-status" role="status" aria-live="polite" hidden></p>
                             <input class="file-input-hidden" id="server-transfer-file" type="file" accept=".sqlite3,application/vnd.sqlite3">
                             <p class="hint">Sincronize os outros postos antes de exportar. O pacote inclui o banco completo, inclusive credenciais e conversas. Guarde-o em mídia externa protegida. Na troca planejada, desative o servidor antigo depois de exportar. Em caso de falha, use uma cópia previamente exportada no novo computador; dados posteriores à cópia não estarão nela.</p>
                             <p class="hint" id="server-transfer-status" role="status" aria-live="polite"></p>
@@ -411,6 +409,19 @@
             </div>
         </div>
     </section>
+    <div class="update-prompt-overlay" id="update-prompt-overlay" hidden>
+        <section class="update-prompt-card" role="dialog" aria-modal="true"
+            aria-labelledby="update-prompt-title" aria-describedby="update-prompt-description">
+            <p class="eyebrow">Atualização do sistema</p>
+            <h2 id="update-prompt-title">Uma nova versão disponível! Atualize já</h2>
+            <p id="update-prompt-description"></p>
+            <p class="update-prompt-status" id="update-prompt-status" role="status" aria-live="polite"></p>
+            <div class="update-prompt-actions">
+                <button class="button-primary" id="update-now" type="button">Atualizar</button>
+                <button class="button-secondary" id="update-later" type="button">Atualizar daqui a 10 minutos</button>
+            </div>
+        </section>
+    </div>
     <input class="file-input-hidden" id="backup-file" type="file" accept=".json,.json.gz,application/json,application/gzip">
     <div class="drop-overlay" id="drop-overlay" aria-hidden="true" hidden>
         <div class="drop-card">
@@ -460,25 +471,6 @@
         </section>
         <section class="tab-panel" id="queues-panel" role="tabpanel" aria-labelledby="queues-tab" hidden>
             <div class="queue-panel-content" id="queue-panel-content"></div>
-            <section class="panel staff-history" id="staff-history-panel" aria-labelledby="staff-history-title" hidden>
-                <div class="history-header">
-                    <div>
-                        <p class="eyebrow">Registros atribuídos a você</p>
-                        <h2 id="staff-history-title">Atendimentos anteriores</h2>
-                    </div>
-                    <span class="history-count" id="staff-history-count">0 atendimentos</span>
-                </div>
-                <label class="filter-label" for="staff-history-search">Pesquisar por pessoa, data ou encaminhamento</label>
-                <input class="text-input staff-history-search" id="staff-history-search" type="search"
-                    autocomplete="off" placeholder="Digite para pesquisar">
-                <div class="staff-history-list" id="staff-history-list"></div>
-                <div class="empty-state" id="staff-history-empty" hidden></div>
-                <nav class="history-pagination" id="staff-history-pagination" aria-label="Paginação dos atendimentos anteriores" hidden>
-                    <button class="button-secondary" id="staff-history-previous-page" type="button">Anterior</button>
-                    <span id="staff-history-page-status" aria-live="polite"></span>
-                    <button class="button-secondary" id="staff-history-next-page" type="button">Próxima</button>
-                </nav>
-            </section>
         </section>
         <section class="tab-panel" id="technical-session-panel" role="tabpanel"
             aria-labelledby="technical-session-tab" hidden>
@@ -525,7 +517,12 @@
                                 <select class="select-input" id="appointment-profile-id">
                                     <option value="">Sem perfil vinculado</option>
                                 </select>
-                                <p class="hint">Históricos antigos só recebem um perfil quando associados pela equipe.</p>
+                                <p class="hint">O perfil é associado automaticamente pelo CPF ou criado ao registrar o atendimento.</p>
+                            </div>
+                            <div class="field" id="reception-observation-wrap" hidden>
+                                <label class="field-label" for="reception-observation">Observação para quem receber o atendimento</label>
+                                <textarea class="text-input" id="reception-observation" name="receptionObservation"
+                                    rows="3" maxlength="1000" placeholder="Opcional; somente a equipe responsável pela fila poderá visualizar."></textarea>
                             </div>
                             <div class="field field-phone field-personal-autocomplete">
                                 <label class="field-label" for="telefone">Telefone</label>
@@ -545,24 +542,17 @@
                                 <input class="text-input" id="endereco" name="endereco" type="text"
                                     autocomplete="street-address" aria-autocomplete="list"
                                     aria-controls="address-history-suggestions" aria-expanded="false"
-                                    placeholder="Rua, bairro ou referência">
+                                    placeholder="Rua, bairro, número e complemento (ex.: Rua A, 12, fundos)">
                                 <div class="history-suggestions" id="address-history-suggestions" role="listbox"
                                     aria-label="Sugestões de endereços" hidden></div>
-                                <p class="hint">Se preencher o endereço, informe também o número.</p>
                             </div>
-                            <div class="field field-number">
-                                <label class="field-label" for="numero">Número <span id="numero-required"
-                                        class="required" hidden>*</span></label>
-                                <input class="text-input" id="numero" name="numero" type="text" placeholder="Nº / s/n">
-                                <p class="hint">Se não houver número, escreva “s/n”.</p>
-                            </div>
+                            <input id="numero" name="numero" type="hidden">
                             <div class="field field-nationality">
-                                <span class="field-label">Nacionalidade</span>
+                                <span class="field-label">Nacionalidade <span class="required">*</span></span>
                                 <div class="route-picker nationality-picker">
                                     <button class="route-trigger" id="nationality-trigger" type="button"
                                         aria-expanded="false" aria-controls="nationality-options">
-                                        <span id="nationality-current" class="nationality-current placeholder">Opcional
-                                            — escolha uma opção</span>
+                                        <span id="nationality-current" class="nationality-current placeholder">Selecione uma opção</span>
                                         <span class="chevron" aria-hidden="true">⌄</span>
                                     </button>
                                     <div class="route-options" id="nationality-options" hidden>
@@ -630,13 +620,8 @@
                                             <button class="button-secondary" id="add-route-button"
                                                 type="button">Adicionar</button>
                                         </div>
-                                        <label class="field-label" for="route-search">Pesquisar encaminhamento</label>
-                                        <input class="text-input option-search" id="route-search" type="search"
-                                            placeholder="Digite para pesquisar" autocomplete="off">
                                         <div class="route-carousel" id="route-carousel" role="group"
-                                            aria-label="Opções de encaminhamento" tabindex="0"></div>
-                                        <p class="option-empty" id="route-search-empty" hidden>Nenhum encaminhamento
-                                            encontrado.</p>
+                                            aria-label="Opções de encaminhamento"></div>
                                     </div>
                                 </div>
                                 <input id="route-value" type="text" tabindex="-1" aria-hidden="true"
@@ -821,12 +806,22 @@
                                 id="report-date-from" type="date" required></div>
                         <div><label class="filter-label" for="report-date-to">Até</label><input class="text-input"
                                 id="report-date-to" type="date" required></div>
-                        <div><label class="filter-label" for="report-assistant">Técnico</label><select
+                        <div><label class="filter-label" for="report-assistant">Atendente</label><select
                                 class="select-input" id="report-assistant">
                                 <option value="">Todas</option>
                             </select></div>
+                            <div><label class="filter-label" for="report-route">Tipo de encaminhamento</label><select
+                                    class="select-input" id="report-route">
+                                    <option value="">Todos</option>
+                                </select></div>
+                            <div><label class="filter-label" for="report-name">Nome</label><input class="text-input"
+                                    id="report-name" type="search" placeholder="Filtrar por nome"></div>
+                            <div><label class="filter-label" for="report-profile-id">ID do perfil</label><select
+                                    class="select-input" id="report-profile-id">
+                                    <option value="">Todos</option>
+                                </select></div>
                         <fieldset class="report-columns">
-                            <legend>Colunas da tabela</legend>
+                                <legend>Prévia das colunas — desmarque para ocultar</legend>
                             <div class="report-columns-grid">
                                 <label class="report-column-option"><input type="checkbox" name="report-column"
                                         value="createdAt" checked> Data e hora</label>
@@ -834,8 +829,6 @@
                                         value="nome" checked> Nome</label>
                                 <label class="report-column-option"><input type="checkbox" name="report-column"
                                         value="endereco" checked> Endereço</label>
-                                <label class="report-column-option"><input type="checkbox" name="report-column"
-                                        value="numero" checked> Número</label>
                                 <label class="report-column-option"><input type="checkbox" name="report-column"
                                         value="cpf" checked> CPF</label>
                                 <label class="report-column-option"><input type="checkbox" name="report-column"
@@ -846,6 +839,8 @@
                                         value="assistente" checked> Técnico(s)</label>
                                 <label class="report-column-option"><input type="checkbox" name="report-column"
                                         value="encaminhamento" checked> Encaminhamento</label>
+                                <label class="report-column-option"><input type="checkbox" name="report-column"
+                                        value="profileId" checked> ID do perfil</label>
                             </div>
                         </fieldset>
                         <button class="button-primary report-generate" id="report-generate" type="button">Gerar
@@ -868,18 +863,19 @@
                             escolhidos.</div>
                     </section>
                 </details>
+                <div class="history-filter-popover" id="history-filter-popover" hidden></div>
                 <div class="panel table-wrap history-table-wrap">
                     <table class="history-table history-record-table">
                         <thead>
                             <tr>
-                                <th>Data e hora</th>
-                                <th>Nome</th>
-                                <th>Endereço</th>
-                                <th>CPF</th>
-                                <th>Telefone</th>
-                                <th>Nacionalidade</th>
-                                <th>Técnico(s)</th>
-                                <th>Encaminhamento</th>
+                                <th><button class="history-column-filter-button" type="button" data-history-column="createdAt">Data e hora <span aria-hidden="true">⌕</span></button></th>
+                                <th><button class="history-column-filter-button" type="button" data-history-column="nome">Nome <span aria-hidden="true">⌕</span></button></th>
+                                <th><button class="history-column-filter-button" type="button" data-history-column="endereco">Endereço <span aria-hidden="true">⌕</span></button></th>
+                                <th><button class="history-column-filter-button" type="button" data-history-column="cpf">CPF <span aria-hidden="true">⌕</span></button></th>
+                                <th><button class="history-column-filter-button" type="button" data-history-column="telefone">Telefone <span aria-hidden="true">⌕</span></button></th>
+                                <th><button class="history-column-filter-button" type="button" data-history-column="nacionalidade">Nacionalidade <span aria-hidden="true">⌕</span></button></th>
+                                <th><button class="history-column-filter-button" type="button" data-history-column="assistente">Técnico(s) <span aria-hidden="true">⌕</span></button></th>
+                                <th><button class="history-column-filter-button" type="button" data-history-column="encaminhamento">Encaminhamento <span aria-hidden="true">⌕</span></button></th>
                                 <th>Ações</th>
                             </tr>
                         </thead>
@@ -1087,8 +1083,10 @@
                     <div class="field paa-field-month">
                         <label class="field-label" for="paa-month">Mês de participação <span
                                 class="required">*</span></label>
-                        <input class="text-input" id="paa-month" type="month" required>
-                        <p class="hint">O próximo mês vem selecionado; clique no campo para alterar.</p>
+                        <select class="select-input" id="paa-month" required>
+                            <option value="">Selecione o mês</option>
+                        </select>
+                        <p class="hint">Selecione manualmente um dos próximos quatro meses.</p>
                     </div>
                 </div>
                 <div class="form-footer paa-form">
@@ -1238,17 +1236,17 @@
                     <p class="form-status" id="mobile-access-admin-status" role="status" aria-live="polite"></p>
                 </section>
                 <section class="panel mobile-admin-settings" id="admin-password-settings" hidden>
-                    <h3>Alteração de senha de usuário</h3>
-                    <p class="hint">Disponível somente para adm.dev. A senha atual do administrador será validada pelo servidor central antes da alteração.</p>
-                    <label class="field-label" for="admin-password-target">Usuário</label>
+                    <h3>Senha de administrador</h3>
+                    <p class="hint">Somente administradores usam senha. A senha atual de adm.dev será validada pelo servidor central antes da alteração; a nova senha deve ter ao menos 4 caracteres.</p>
+                    <label class="field-label" for="admin-password-target">Administrador</label>
                     <select class="select-input" id="admin-password-target"></select>
                     <label class="field-label" for="admin-password-current">Senha atual de adm.dev</label>
                     <input class="text-input" id="admin-password-current" type="password" autocomplete="current-password">
                     <label class="field-label" for="admin-password-new">Nova senha</label>
-                    <input class="text-input" id="admin-password-new" type="password" minlength="8" maxlength="128"
+                    <input class="text-input" id="admin-password-new" type="password" minlength="4" maxlength="128"
                         autocomplete="new-password">
                     <label class="field-label" for="admin-password-confirm">Confirme a nova senha</label>
-                    <input class="text-input" id="admin-password-confirm" type="password" minlength="8" maxlength="128"
+                    <input class="text-input" id="admin-password-confirm" type="password" minlength="4" maxlength="128"
                         autocomplete="new-password">
                     <div class="assistant-admin-actions">
                         <button class="button-primary" id="admin-password-save" type="button">Alterar senha</button>
@@ -1306,51 +1304,6 @@
                 <button class="delete-confirm-cancel" id="delete-confirm-cancel" type="button">Cancelar</button>
                 <button class="delete-confirm-submit" id="delete-confirm-submit" type="button">Excluir</button>
             </div>
-        </section>
-    </div>
-    <div class="delete-confirm-overlay" id="appointment-annotations-overlay" hidden>
-        <section class="appointment-annotations-dialog" role="dialog" aria-modal="true"
-            aria-labelledby="appointment-annotations-title" aria-describedby="appointment-annotations-record">
-            <form id="appointment-annotations-form">
-                <h2 id="appointment-annotations-title">Anotações do atendimento</h2>
-                <p class="appointment-annotations-record" id="appointment-annotations-record"></p>
-                <div class="appointment-annotations-categories" id="appointment-annotations-categories"></div>
-                <p class="hint">Anotações técnicas são criptografadas ponta a ponta e só podem ser abertas por Técnicas com a chave offline. O servidor e o Admin não conseguem recuperá-la.</p>
-                <p class="appointment-annotations-status" id="appointment-annotations-status" role="status"
-                    aria-live="polite"></p>
-                <div class="appointment-annotations-actions">
-                    <button class="button-secondary" id="appointment-annotations-cancel" type="button">Cancelar</button>
-                    <button class="button-primary" id="appointment-annotations-save" type="submit">Salvar anotações</button>
-                </div>
-            </form>
-        </section>
-    </div>
-    <div class="delete-confirm-overlay" id="technical-key-overlay" hidden>
-        <section class="appointment-annotations-dialog" role="dialog" aria-modal="true"
-            aria-labelledby="technical-key-title" aria-describedby="technical-key-help">
-            <form id="technical-key-form">
-                <h2 id="technical-key-title">Desbloquear sigilo técnico</h2>
-                <p id="technical-key-help">A chave protege as anotações técnicas neste dispositivo e durante a sincronização. Ela não é enviada nem salva pelo servidor. Somente Técnicas devem recebê-la.</p>
-                <label class="field-label" for="technical-key-input">Chave técnica (Base64)</label>
-                <input class="text-input" id="technical-key-input" type="password" maxlength="64"
-                    autocomplete="off" spellcheck="false" required>
-                <button class="button-secondary" id="technical-key-generate" type="button" hidden>Gerar chave técnica</button>
-                <div id="technical-key-generated-wrap" hidden>
-                    <label class="field-label" for="technical-key-generated">Guarde esta chave offline</label>
-                    <textarea class="text-input" id="technical-key-generated" rows="3" readonly></textarea>
-                    <button class="button-secondary" id="technical-key-copy" type="button">Copiar chave</button>
-                </div>
-                <p id="technical-key-generated-hint" hidden>Guarde esta chave fora do computador, em local protegido sob custódia de uma Técnica. Ela não poderá ser recuperada pelo Admin nem pelo servidor.</p>
-                <label class="remember-user-option" id="technical-key-confirm-wrap" for="technical-key-confirm" hidden>
-                    <input id="technical-key-confirm" type="checkbox">
-                    <span>Guardei a chave offline em local protegido.</span>
-                </label>
-                <div class="appointment-annotations-actions">
-                    <button class="button-secondary" id="technical-key-cancel" type="button">Cancelar</button>
-                    <button class="button-primary" id="technical-key-submit" type="submit">Desbloquear</button>
-                </div>
-                <p class="appointment-annotations-status" id="technical-key-status" role="status" aria-live="polite"></p>
-            </form>
         </section>
     </div>
     <div class="delete-confirm-overlay" id="history-autocomplete-overlay" hidden>
