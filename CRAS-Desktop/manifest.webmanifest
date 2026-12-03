@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "CRAS Ouro Preto",
+  "name": "CRAS",
   "short_name": "CRAS",
-  "description": "Atendimento e filas do CRAS Ouro Preto",
+  "description": "Atendimento e filas do CRAS",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

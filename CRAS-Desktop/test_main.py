@@ -187,6 +187,209 @@ class PeerStoreTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_duplicate_profiles_merge_by_identity_and_keep_all_history(self):
+        snapshot = {
+            "appointments": [
+                {"id": "appointment-a", "profileId": "8", "profileKey": "profile-a"},
+                {"id": "appointment-b", "profileId": "12", "profileKey": "profile-b"},
+                {"id": "appointment-c", "profileId": "20", "profileKey": "profile-c"},
+            ],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profiles": {
+                        "profile-a": {
+                            "id": "12",
+                            "syncId": "profile-a",
+                            "createdAt": "2025-01-01T00:00:00Z",
+                            "members": [{
+                                "id": "member-a",
+                                "name": "Pessoa Exemplo",
+                                "cpf": "123.456.789-00",
+                            }],
+                            "responsibleMemberId": "member-a",
+                        },
+                        "profile-b": {
+                            "id": "8",
+                            "syncId": "profile-b",
+                            "createdAt": "2024-01-01T00:00:00Z",
+                            "members": [{
+                                "id": "member-b",
+                                "name": "Pessoa Exemplo",
+                                "cpf": "12345678900",
+                            }],
+                            "responsibleMemberId": "member-b",
+                        },
+                        "profile-c": {
+                            "id": "20",
+                            "syncId": "profile-c",
+                            "members": [
+                                {
+                                    "id": "member-c",
+                                    "name": "Pessoa Exemplo",
+                                    "cpf": "12345678900",
+                                },
+                                {
+                                    "id": "member-d",
+                                    "name": "Familiar Exemplo",
+                                    "cpf": "98765432100",
+                                },
+                            ],
+                            "responsibleMemberId": "member-c",
+                        },
+                        "profile-distinct": {
+                            "id": "21",
+                            "syncId": "profile-distinct",
+                            "members": [{
+                                "id": "member-other",
+                                "name": "Pessoa Exemplo",
+                                "cpf": "11122233344",
+                            }],
+                            "responsibleMemberId": "member-other",
+                        },
+                    },
+                    "ghosts": {
+                        "ghost-active": {
+                            "id": "ghost-active",
+                            "name": "Pessoa Exemplo",
+                            "cpf": "12345678900",
+                        },
+                        "ghost-duplicate": {
+                            "id": "ghost-duplicate",
+                            "name": "Fantasma",
+                            "cpf": "55555555555",
+                        },
+                        "ghost-copy": {
+                            "id": "ghost-copy",
+                            "name": "Fantasma",
+                            "cpf": "55555555555",
+                        },
+                    },
+                }
+            },
+        }
+
+        self.assertTrue(main.deduplicate_snapshot_profiles(snapshot))
+        profile_state = snapshot["settings"][main.PROFILE_STATE_SETTING]
+        profiles = profile_state["profiles"]
+
+        self.assertEqual(len(profiles), 2)
+        canonical_profile = profiles["profile-b"]
+        self.assertEqual(canonical_profile["id"], "8")
+        self.assertEqual(len(canonical_profile["members"]), 2)
+        self.assertEqual(canonical_profile["responsibleMemberId"], "member-b")
+        self.assertEqual(
+            {(record["profileId"], record["profileKey"]) for record in snapshot["appointments"]},
+            {("8", "profile-b")},
+        )
+        self.assertEqual(set(profile_state["ghosts"]), {"ghost-duplicate"})
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+        self.assertEqual(len(snapshot["appointments"]), 3)
+
+    def test_profiles_with_same_name_and_different_cpfs_are_not_merged(self):
+        snapshot = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profiles": {
+                        "profile-one": {
+                            "id": "1",
+                            "syncId": "profile-one",
+                            "members": [{"id": "one", "name": "Ana Silva", "cpf": "12345678900"}],
+                            "responsibleMemberId": "one",
+                            "lastReminderAt": "",
+                        },
+                        "profile-two": {
+                            "id": "2",
+                            "syncId": "profile-two",
+                            "members": [{"id": "two", "name": "Ana Silva", "cpf": "98765432100"}],
+                            "responsibleMemberId": "two",
+                            "lastReminderAt": "",
+                        },
+                    },
+                    "ghosts": {},
+                }
+            },
+        }
+
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+        self.assertEqual(
+            len(snapshot["settings"][main.PROFILE_STATE_SETTING]["profiles"]),
+            2,
+        )
+
+    def test_server_startup_migrates_existing_duplicate_profiles(self):
+        snapshot = {
+            "appointments": [
+                {"id": "appointment-old", "profileId": "2", "profileKey": "profile-old"},
+                {"id": "appointment-new", "profileId": "7", "profileKey": "profile-new"},
+            ],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profiles": {
+                        "profile-old": {
+                            "id": "7",
+                            "syncId": "profile-old",
+                            "members": [{
+                                "id": "member-old",
+                                "name": "Pessoa Exemplo",
+                                "cpf": "12345678900",
+                            }],
+                            "responsibleMemberId": "member-old",
+                            "lastReminderAt": "",
+                        },
+                        "profile-new": {
+                            "id": "2",
+                            "syncId": "profile-new",
+                            "members": [{
+                                "id": "member-new",
+                                "name": "Pessoa Exemplo",
+                                "cpf": "12345678900",
+                            }],
+                            "responsibleMemberId": "member-new",
+                            "lastReminderAt": "",
+                        },
+                    },
+                    "ghosts": {},
+                }
+            },
+        }
+        with closing(self.store.connect()) as db:
+            with db:
+                db.execute(
+                    "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
+                    (main.canonical(snapshot),),
+                )
+                db.execute(
+                    "INSERT INTO peer_bases (peer_id, payload) VALUES (?, ?)",
+                    ("peer-with-duplicates", main.canonical(snapshot)),
+                )
+
+        migrated_store = PeerStore(self.store.path)
+        with closing(migrated_store.connect()) as db:
+            current = json.loads(db.execute(
+                "SELECT payload FROM current_snapshot WHERE id = 1"
+            ).fetchone()[0])
+            peer_base = json.loads(db.execute(
+                "SELECT payload FROM peer_bases WHERE peer_id = ?",
+                ("peer-with-duplicates",),
+            ).fetchone()[0])
+
+        for migrated in (current, peer_base):
+            profile_state = migrated["settings"][main.PROFILE_STATE_SETTING]
+            self.assertEqual(len(profile_state["profiles"]), 1)
+            self.assertEqual(len(migrated["appointments"]), 2)
+            self.assertEqual(
+                {(record["profileId"], record["profileKey"]) for record in migrated["appointments"]},
+                {("2", "profile-new")},
+            )
+        self.assertEqual(migrated_store.get_revision(), 3)
+
     def test_reception_observation_is_bounded_text(self):
         snapshot = {
             "appointments": [{

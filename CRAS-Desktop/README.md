@@ -70,6 +70,10 @@ o ID do perfil que ficou vazio pode ser reutilizado no próximo cadastro. A
 fila mostra esse ID junto à pasta. O perfil reúne os integrantes e seu
 responsável. Durante um atendimento técnico iniciado, a técnica pode usar
 **Adicionar ao perfil familiar** na fila.
+Na inicialização e na sincronização central, perfis com o mesmo CPF são
+unificados no menor ID existente; todos os atendimentos e vínculos de
+sincronização são redirecionados para esse perfil, preservando o histórico.
+Nomes iguais com CPFs diferentes permanecem separados.
 
 A gestão de perfis permite adicionar, transferir e remover integrantes. Ao
 remover alguém, a equipe escolhe entre criar um novo perfil, transferir para
@@ -255,8 +259,9 @@ escolhida recebe prioridade na ordenação.
 Monte uma tabela personalizada informando o período e, opcionalmente, atendente,
 tipo de encaminhamento, nome e ID do perfil. Desmarque uma coluna na prévia para
 retirá-la da tabela e da exportação `.ods`, compatível com LibreOffice Calc e
-Excel. A exportação por dia, mês ou histórico completo também inclui o ID do
-perfil.
+Excel, ou `.csv` para intercâmbio. Nas exportações por dia, mês ou histórico
+completo, escolha entre Excel formatado (`.xls`) e CSV (`.csv`); ambas incluem
+o ID do perfil.
 
 ## Recursos de qualidade de vida
 

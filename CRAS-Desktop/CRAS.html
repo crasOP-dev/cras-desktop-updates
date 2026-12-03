@@ -8,7 +8,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <link rel="manifest" href="/manifest.webmanifest">
-    <title>Atendimento | CRAS Ouro Preto</title>
+    <title>Atendimento | CRAS</title>
     <script>
         window.CRASDesktop = ["127.0.0.1", "localhost"].includes(location.hostname);
         window.CRASMobile = !window.CRASDesktop && location.protocol === "https:" && location.port === "8766";
@@ -38,7 +38,7 @@
     <section class="access-gate" id="access-gate" hidden>
         <form class="access-gate-card" id="access-gate-form">
             <p class="eyebrow">Acesso restrito</p>
-            <h1>CRAS Ouro Preto</h1>
+            <h1>CRAS</h1>
             <p>Informe o token de acesso para abrir o sistema.</p>
             <label class="field-label" for="access-token">Token de acesso</label>
             <input class="text-input" id="access-token" type="password" autocomplete="current-password"
@@ -56,7 +56,7 @@
         </form>
         <form class="access-gate-card mobile-access-card" id="mobile-access-form">
             <p class="eyebrow">Acesso pela rede local</p>
-            <h1>CRAS Ouro Preto</h1>
+            <h1>CRAS</h1>
             <p>Digite o código móvel uma vez neste celular. O acesso será lembrado neste navegador; mantenha o aparelho bloqueado e não compartilhe este perfil do navegador.</p>
             <label class="field-label" for="mobile-access-pin">Código de acesso móvel</label>
             <input class="text-input" id="mobile-access-pin" type="password" minlength="12" maxlength="128"
@@ -110,10 +110,10 @@
     </section>
     <header class="topbar">
         <div class="brand">
-            <div class="brand-mark" id="secret-admin-trigger" tabindex="0" role="button" aria-label="CRAS Ouro Preto">C
+            <div class="brand-mark" id="secret-admin-trigger" tabindex="0" role="button" aria-label="CRAS">C
             </div>
             <div>
-                <p class="brand-name">CRAS Ouro Preto</p>
+                <p class="brand-name">CRAS</p>
                 <p class="brand-subtitle">Registro de atendimento</p>
             </div>
         </div>
@@ -394,6 +394,19 @@
         </button>
     </div>
     <p class="sync-status" id="sync-status" role="status" aria-live="polite" hidden></p>
+    <section class="server-lite-panel" id="server-lite-panel" aria-labelledby="server-lite-title" hidden>
+        <div class="server-lite-card">
+            <p class="eyebrow">CRAS Desktop · operação local</p>
+            <h1 id="server-lite-title">Servidor central</h1>
+            <p>Este computador mantém os dados centrais. A sincronização continua ativa enquanto esta tela estiver aberta.</p>
+            <p class="server-lite-status" id="server-lite-status" role="status" aria-live="polite">
+                Verificando se há informações chegando…
+            </p>
+            <button class="button-secondary" id="server-lite-disable" type="button">
+                Desativar servidor central neste computador
+            </button>
+        </div>
+    </section>
     <div class="tutorial-overlay" id="tutorial-overlay" hidden></div>
     <section class="tutorial-card" id="tutorial-card" role="dialog" aria-modal="true" aria-labelledby="tutorial-title"
         aria-describedby="tutorial-description" hidden>
@@ -511,18 +524,6 @@
                                 <div class="history-suggestions" id="cpf-history-suggestions" role="listbox"
                                     aria-label="Sugestão de dados pelo CPF" hidden></div>
                                 <p class="hint">Digite os 11 números; a pontuação é preenchida automaticamente.</p>
-                            </div>
-                            <div class="field">
-                                <label class="field-label" for="appointment-profile-id">Perfil familiar</label>
-                                <select class="select-input" id="appointment-profile-id">
-                                    <option value="">Sem perfil vinculado</option>
-                                </select>
-                                <p class="hint">O perfil é associado automaticamente pelo CPF ou criado ao registrar o atendimento.</p>
-                            </div>
-                            <div class="field" id="reception-observation-wrap" hidden>
-                                <label class="field-label" for="reception-observation">Observação para quem receber o atendimento</label>
-                                <textarea class="text-input" id="reception-observation" name="receptionObservation"
-                                    rows="3" maxlength="1000" placeholder="Opcional; somente a equipe responsável pela fila poderá visualizar."></textarea>
                             </div>
                             <div class="field field-phone field-personal-autocomplete">
                                 <label class="field-label" for="telefone">Telefone</label>
@@ -715,6 +716,11 @@
                     <section class="export-menu" id="export-menu" aria-label="Opções de exportação" hidden>
                         <section aria-labelledby="spreadsheet-export-title">
                             <h3 id="spreadsheet-export-title">Exportar para planilha</h3>
+                            <label class="export-small-label" for="export-format">Formato da planilha</label>
+                            <select class="select-input" id="export-format" aria-label="Formato da planilha">
+                                <option value="xls">Excel formatado (.xls)</option>
+                                <option value="csv">CSV (.csv)</option>
+                            </select>
                             <button class="export-latest" id="export-latest" type="button">Exportar último dia</button>
                             <div class="export-divider"></div>
                             <label class="export-small-label" for="export-date">Escolher outro dia</label>
@@ -852,6 +858,7 @@
                             <h3>Atendimentos no período</h3>
                             <p class="report-results-count" id="report-results-count"></p>
                             <button class="button-secondary" id="report-export-ods" type="button">Exportar .ods</button>
+                            <button class="button-secondary" id="report-export-csv" type="button">Exportar .csv</button>
                         </div>
                         <div class="table-wrap">
                             <table class="history-table">

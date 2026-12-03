@@ -233,8 +233,6 @@
             const addressInput = document.getElementById("endereco");
             const numberInput = document.getElementById("numero");
             const appointmentDateInput = document.getElementById("appointment-date");
-            const receptionObservationInput = document.getElementById("reception-observation");
-            const receptionObservationWrap = document.getElementById("reception-observation-wrap");
             const routeValue = document.getElementById("route-value");
             const routeOptions = document.getElementById("route-options");
             const routeCarousel = document.getElementById("route-carousel");
@@ -988,7 +986,6 @@
                 const isStaff = role === "assistant" || role === "caseworker";
                 const canRegisterManual = role === "caseworker";
                 const mobileIntern = mobileClient && role === "intern";
-                receptionObservationWrap.hidden = role !== "reception";
                 queuesTab.hidden = !isStaff && !hostedAppsScript && !mobileIntern;
                 attendanceTab.hidden = isStaff;
                 pendingProfilesTab.hidden = !["reception", "intern"].includes(role);
@@ -2753,6 +2750,11 @@
                 for (const record of records) {
                     const annotations = getAppointmentAnnotations(record);
                     const entries = Array.isArray(annotations.assistencia) ? annotations.assistencia : [];
+                    if (!config && record.annotations && Array.isArray(record.annotations.assistencia)) {
+                        protectedRecords.push(record);
+                        persistedRecords.push(record);
+                        continue;
+                    }
                     let ciphertext = record.technicalAnnotationsCiphertext;
                     if (config && technicalEncryptionKey) {
                         const fingerprint = JSON.stringify(entries);
@@ -2771,20 +2773,25 @@
                     if (config && entries.length && !ciphertext) {
                         throw new Error("Não foi possível criptografar uma anotação técnica.");
                     }
-                    const runtimeRecord = {
-                        ...record,
-                        ...(ciphertext ? { technicalAnnotationsCiphertext: ciphertext } : {})
+                    const runtimeRecord = ciphertext !== record.technicalAnnotationsCiphertext
+                        ? { ...record, technicalAnnotationsCiphertext: ciphertext }
+                        : record;
+                    const persistedAnnotations = {
+                        ...annotations,
+                        assistencia: config ? [] : entries
                     };
-                    const persistedRecord = {
-                        ...runtimeRecord,
-                        annotations: {
-                            ...annotations,
-                            assistencia: config ? [] : entries
-                        }
-                    };
-                    if (config && !ciphertext) delete persistedRecord.technicalAnnotationsCiphertext;
-                    if (config && !technicalEncryptionKey) {
-                        runtimeRecord.annotations = { ...annotations, assistencia: [] };
+                    let persistedRecord = runtimeRecord;
+                    const annotationsAlreadyPersisted = record.annotations
+                        && typeof record.annotations === "object"
+                        && !Array.isArray(record.annotations)
+                        && Array.isArray(record.annotations.assistencia)
+                        && (!config || entries.length === 0);
+                    if (!annotationsAlreadyPersisted) {
+                        persistedRecord = { ...runtimeRecord, annotations: persistedAnnotations };
+                    }
+                    if (config && !ciphertext && Object.hasOwn(persistedRecord, "technicalAnnotationsCiphertext")) {
+                        persistedRecord = { ...persistedRecord };
+                        delete persistedRecord.technicalAnnotationsCiphertext;
                     }
                     protectedRecords.push(runtimeRecord);
                     persistedRecords.push(persistedRecord);
@@ -3855,18 +3862,21 @@
                 window.setInterval(() => {
                     if (!offlineMode && navigator.onLine) void syncWithGoogle();
                 }, 30000);
-                if (window.CRASDesktop) {
-                    window.setInterval(() => void refreshLocalNodeFromServer(), 3000);
-                }
                 if (!offlineMode && navigator.onLine) window.setTimeout(() => syncWithGoogle(), 1500);
             }
 
-            function getAppointmentWriteChanges(records) {
+            function getAppointmentWriteChanges(records, runtimeRecords = records) {
                 const previousRecords = storageCache.get(STORAGE_RECORDS) || [];
                 const previousById = new Map(previousRecords.map(record => [record.id, record]));
                 const nextById = new Map(records.map(record => [record.id, record]));
+                const runtimeById = new Map(runtimeRecords.map(record => [record.id, record]));
                 return {
-                    recordsToWrite: records.filter(record => previousById.get(record.id) !== record),
+                    recordsToWrite: records.filter(record => {
+                        const previous = previousById.get(record.id);
+                        const runtimeRecord = runtimeById.get(record.id);
+                        return !previous || !runtimeRecord
+                            || (previous !== runtimeRecord && !syncValuesEqual(previous, runtimeRecord));
+                    }),
                     idsToDelete: previousRecords.filter(record => !nextById.has(record.id)).map(record => record.id)
                 };
             }
@@ -3881,6 +3891,7 @@
                 records.forEach((record, index) => {
                     if (!record || typeof record !== "object" || typeof record.id !== "string") return;
                     const previous = previousById.get(record.id);
+                    if (previous === record) return;
                     const previousContent = previous ? { ...previous } : null;
                     if (previousContent) delete previousContent._syncMeta;
                     const nextContent = { ...record };
@@ -3943,7 +3954,7 @@
                     }
                     if (key === STORAGE_RECORDS) {
                         const persistedRecords = await protectTechnicalAnnotations(value);
-                        const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords);
+                        const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords, value);
                         await database.transaction("rw", database.appointments, async () => {
                             if (idsToDelete.length) await database.appointments.bulkDelete(idsToDelete);
                             if (recordsToWrite.length) await database.appointments.bulkPut(recordsToWrite);
@@ -3972,7 +3983,7 @@
                     const normalized = renumberProfiles(nextProfileState || profileState, records);
                     stampSyncAuthority(STORAGE_RECORDS, normalized.appointments, actorRole);
                     const persistedRecords = await protectTechnicalAnnotations(normalized.appointments);
-                    const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords);
+                    const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords, normalized.appointments);
                     await database.transaction("rw", database.appointments, database.settings, async () => {
                         if (idsToDelete.length) await database.appointments.bulkDelete(idsToDelete);
                         if (recordsToWrite.length) await database.appointments.bulkPut(recordsToWrite);
@@ -4014,7 +4025,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     stampSyncAuthority(STORAGE_RECORDS, records, actorRole);
                     stampSyncAuthority(STORAGE_PAA_RECORDS, importedPaaRecords, actorRole);
                     const persistedRecords = await protectTechnicalAnnotations(records);
-                    const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords);
+                    const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords, records);
                     await database.transaction("rw", database.appointments, database.settings, async () => {
                         if (idsToDelete.length) await database.appointments.bulkDelete(idsToDelete);
                         if (recordsToWrite.length) await database.appointments.bulkPut(recordsToWrite);
@@ -4839,8 +4850,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             function resetFormState() {
                 form.reset();
                 editingAppointmentId = null;
-                document.getElementById("appointment-profile-id").value = "";
-                receptionObservationInput.value = "";
                 formTitle.textContent = activeUser?.role === "caseworker"
                     ? "Registrar atendimento manual" : "Atendimento";
                 submitButton.textContent = "Registrar atendimento";
@@ -4867,8 +4876,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             function populateFormWithRecord(record) {
                 if (!record) return;
                 editingAppointmentId = record.id;
-                document.getElementById("appointment-profile-id").value = record.profileId || "";
-                receptionObservationInput.value = record.receptionObservation || "";
                 formTitle.textContent = "Editar atendimento";
                 submitButton.textContent = "Salvar alterações";
                 nameInput.value = capitalizeInitialLetters(record.nome || "");
@@ -6048,9 +6055,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 try {
                     const now = Date.now();
                     const today = dateKey(new Date(now));
-                    const expiredAssistance = appointments.flatMap(record => getRecordServices(record)
-                        .filter(service => dateKey(record.createdAt) === today
-                            && service.queueTags.includes(QUEUE_TAGS.assistencia))
+                    const todaysAppointments = appointments.filter(record =>
+                        dateKey(record.createdAt) === today);
+                    const expiredAssistance = todaysAppointments.flatMap(record => getRecordServices(record)
+                        .filter(service => service.queueTags.includes(QUEUE_TAGS.assistencia))
                         .filter(service => {
                             const state = getServiceState(service, "assistencia");
                             const startedAt = Date.parse(state.startedAt || state.enteredAt || "");
@@ -6067,8 +6075,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     }
 
                     if (!queueFollowupOverlay.hidden || now - lastFormActivityAt < FORM_IDLE_DELAY) return;
-                    const duePrompts = appointments.flatMap(record => getRecordServices(record)
-                        .filter(service => dateKey(record.createdAt) === today)
+                    const duePrompts = todaysAppointments.flatMap(record => getRecordServices(record)
                         .flatMap(service => service.queueTags.map(tag => {
                             const type = tag === QUEUE_TAGS.cadastro ? "cadastro"
                                 : tag === QUEUE_TAGS.assistencia ? "assistencia" : "";
@@ -7378,7 +7385,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
 <office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" office:version="1.2"><office:styles/><office:automatic-styles/><office:master-styles/></office:document-styles>`;
                 const metaXml = `<?xml version="1.0" encoding="UTF-8"?>
-<office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" office:version="1.2"><office:meta><dc:title>Atendimentos CRAS Ouro Preto</dc:title><meta:generator>CRAS Desktop</meta:generator></office:meta></office:document-meta>`;
+<office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" office:version="1.2"><office:meta><dc:title>Atendimentos CRAS</dc:title><meta:generator>CRAS Desktop</meta:generator></office:meta></office:document-meta>`;
                 const settingsXml = `<?xml version="1.0" encoding="UTF-8"?>
 <office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" office:version="1.2"><office:settings/></office:document-settings>`;
                 const manifestXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -7405,6 +7412,25 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 } catch (error) {
                     console.error("Falha ao exportar a tabela personalizada para ODS.", error);
                     showToast("Não foi possível gerar o arquivo .ods. Tente novamente.");
+                }
+            }
+
+            function exportCustomReportToCsv() {
+                if (!customReportExport) return;
+                try {
+                    downloadCsv(
+                        `atendimentos-${customReportExport.dateFrom}-a-${customReportExport.dateTo}.csv`,
+                        [
+                            customReportExport.columns.map(column => column.label),
+                            ...customReportExport.records.map(record =>
+                                customReportExport.columns.map(column => column.value(record)))
+                        ]
+                    );
+                    showToast(`${customReportExport.records.length} ${customReportExport.records.length === 1
+                        ? "atendimento exportado" : "atendimentos exportados"} para .csv.`);
+                } catch (error) {
+                    console.error("Falha ao exportar a tabela personalizada para CSV.", error);
+                    showToast("Não foi possível gerar o arquivo .csv. Tente novamente.");
                 }
             }
 
@@ -7499,6 +7525,93 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 return Boolean(leftName && leftName === rightName);
             }
 
+            let profileAppointmentIndex = null;
+
+            function addIndexValue(index, key, value) {
+                if (!key) return;
+                if (!index.has(key)) index.set(key, new Set());
+                index.get(key).add(value);
+            }
+
+            function getProfileAppointmentIndex() {
+                if (profileAppointmentIndex?.appointments === appointments
+                    && profileAppointmentIndex.profiles === profileState.profiles) {
+                    return profileAppointmentIndex;
+                }
+
+                const profilesById = new Map();
+                const profilesBySyncId = new Map();
+                const profilesByCpf = new Map();
+                const profilesByName = new Map();
+                const profilesByNameWithoutCpf = new Map();
+                const appointmentsByProfile = new Map();
+                const appointmentsByCpf = new Map();
+                const appointmentsByName = new Map();
+                const legacyAppointmentsByName = new Map();
+
+                const addAppointment = (index, key, record) => {
+                    if (!key) return;
+                    if (!index.has(key)) index.set(key, []);
+                    index.get(key).push(record);
+                };
+                const sortNewestFirst = index => index.forEach(records =>
+                    records.sort((left, right) =>
+                        Date.parse(right.createdAt || "") - Date.parse(left.createdAt || "")));
+
+                profileState.profiles.forEach(profile => {
+                    const id = String(profile.id);
+                    profilesById.set(id, id);
+                    appointmentsByProfile.set(id, []);
+                    if (profile.syncId) profilesBySyncId.set(profile.syncId, id);
+                    (Array.isArray(profile.members) ? profile.members : []).forEach(member => {
+                        const cpf = String(member.cpf || "").replace(/\D/g, "");
+                        const name = normalizeProfileName(member.name);
+                        addIndexValue(profilesByCpf, cpf, id);
+                        addIndexValue(profilesByName, name, id);
+                        if (!cpf) addIndexValue(profilesByNameWithoutCpf, name, id);
+                    });
+                });
+
+                appointments.forEach(record => {
+                    const cpf = String(record.cpf || "").replace(/\D/g, "");
+                    const name = normalizeProfileName(record.nome || record.name);
+                    addAppointment(appointmentsByCpf, cpf, record);
+                    addAppointment(appointmentsByName, name, record);
+                    if (!cpf) addAppointment(legacyAppointmentsByName, name, record);
+
+                    const profileIds = new Set();
+                    const profileId = record.profileId ? String(record.profileId) : "";
+                    const keyedProfileId = record.profileKey
+                        ? profilesBySyncId.get(record.profileKey)
+                        : "";
+                    if (profilesById.has(profileId)) profileIds.add(profileId);
+                    if (keyedProfileId) profileIds.add(keyedProfileId);
+                    if (!profileId) {
+                        if (cpf) {
+                            (profilesByCpf.get(cpf) || []).forEach(id => profileIds.add(id));
+                            (profilesByNameWithoutCpf.get(name) || []).forEach(id => profileIds.add(id));
+                        } else {
+                            (profilesByName.get(name) || []).forEach(id => profileIds.add(id));
+                        }
+                    }
+                    profileIds.forEach(id => appointmentsByProfile.get(id)?.push(record));
+                });
+
+                sortNewestFirst(appointmentsByProfile);
+                sortNewestFirst(appointmentsByCpf);
+                sortNewestFirst(appointmentsByName);
+                sortNewestFirst(legacyAppointmentsByName);
+                profileAppointmentIndex = {
+                    appointments,
+                    profiles: profileState.profiles,
+                    appointmentsByProfile,
+                    appointmentsByCpf,
+                    appointmentsByName,
+                    legacyAppointmentsByName
+                };
+                return profileAppointmentIndex;
+            }
+
             function findProfileMemberships(person, state = profileState) {
                 return state.profiles.flatMap(profile =>
                     (Array.isArray(profile.members) ? profile.members : [])
@@ -7508,11 +7621,22 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             }
 
             function profileAppointments(profile) {
-                const members = Array.isArray(profile.members) ? profile.members : [];
-                return appointments.filter(record => record.profileKey === profile.syncId
-                    || record.profileId === profile.id
-                    || (!record.profileId && members.some(member => sameProfilePerson(record, member))))
-                    .sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt));
+                return getProfileAppointmentIndex().appointmentsByProfile.get(String(profile.id)) || [];
+            }
+
+            function appointmentsForPerson(person) {
+                const index = getProfileAppointmentIndex();
+                const cpf = String(person.cpf || "").replace(/\D/g, "");
+                const name = normalizeProfileName(person.nome || person.name);
+                const records = cpf
+                    ? [
+                        ...(index.appointmentsByCpf.get(cpf) || []),
+                        ...(index.legacyAppointmentsByName.get(name) || [])
+                    ]
+                    : index.appointmentsByName.get(name) || [];
+                return [...new Map(records.map(record => [record.id, record])).values()]
+                    .sort((left, right) =>
+                        Date.parse(right.createdAt || "") - Date.parse(left.createdAt || ""));
             }
 
             function profileLastAttendance(profile) {
@@ -7520,15 +7644,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 return latest?.createdAt || profile.createdAt || "";
             }
 
-            function renderProfileOptions(selectedId = document.getElementById("appointment-profile-id").value) {
-                const select = document.getElementById("appointment-profile-id");
-                select.innerHTML = `<option value="">Sem perfil vinculado</option>${profileState.profiles.map(profile =>
-                    `<option value="${escapeHtml(profile.id)}">Perfil #${escapeHtml(profile.id)} · ${escapeHtml(profile.members?.find(member => member.id === profile.responsibleMemberId)?.name || profile.members?.[0]?.name || "Sem responsável")}</option>`
-                ).join("")}`;
-                if (profileState.profiles.some(profile => profile.id === selectedId)) select.value = selectedId;
-            }
-
             function renderProfiles() {
+                const appointmentIndex = getProfileAppointmentIndex();
                 const query = normalizeProfileName(document.getElementById("profile-search").value);
                 const filtered = profileState.profiles.filter(profile => {
                     const members = Array.isArray(profile.members) ? profile.members : [];
@@ -7544,7 +7661,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     profileState.profiles.reduce((total, profile) => total + (profile.members?.length || 0), 0)
                 );
                 document.getElementById("profile-timeline-count").textContent = String(
-                    profileState.profiles.reduce((total, profile) => total + profileAppointments(profile).length, 0)
+                    [...appointmentIndex.appointmentsByProfile.values()]
+                        .reduce((total, records) => total + records.length, 0)
                 );
                 document.getElementById("profile-ghost-count").textContent = String(profileState.ghosts.length);
                 document.getElementById("profile-ghost-section-count").textContent = String(profileState.ghosts.length);
@@ -7552,7 +7670,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 list.innerHTML = filtered.map(profile => {
                     const members = Array.isArray(profile.members) ? profile.members : [];
                     const responsible = members.find(member => member.id === profile.responsibleMemberId) || members[0];
-                    const timeline = profileAppointments(profile);
+                    const timelineCount = profileAppointments(profile).length;
                     return `<article class="profile-card" data-profile-card="${escapeHtml(profile.id)}">
                         <div class="profile-card-heading"><div class="profile-card-identity">
                             <span class="profile-id-bubble" aria-hidden="true">#</span>
@@ -7576,13 +7694,9 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                                 <button class="button-primary" type="submit">Adicionar ao Perfil #${escapeHtml(profile.id)}</button>
                             </form>
                         </details>
-                        <details><summary>Atendimentos e linha do tempo (${timeline.length})</summary>
-                            <div class="profile-timeline">${timeline.length ? timeline.map(record => `<article class="profile-timeline-item">
-                                <strong>${escapeHtml(formatDateTime(record.createdAt))} · ${escapeHtml(record.nome || "Sem nome")}</strong>
-                                <p>${escapeHtml(displayRouteName(record.encaminhamento || "Atendimento"))}
-                                    ${record.profileId === profile.id ? "" : " · Histórico ainda sem vínculo de perfil"}</p>
-                                ${!record.profileId ? `<button class="button-secondary" type="button" data-profile-link-record="${escapeHtml(profile.id)}" data-record-id="${escapeHtml(record.id)}">Vincular ao Perfil #${escapeHtml(profile.id)}</button>` : ""}
-                            </article>`).join("") : `<p>Nenhum atendimento associado.</p>`}</div>
+                        <details data-profile-timeline="${escapeHtml(profile.id)}">
+                            <summary>Atendimentos e linha do tempo (${timelineCount})</summary>
+                            <div class="profile-timeline" data-profile-timeline-content></div>
                         </details>
                         <div class="profile-actions">
                             <button class="button-secondary" type="button" data-profile-death="${escapeHtml(profile.id)}">Registrar óbito do responsável</button>
@@ -7594,23 +7708,49 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     ? "Nenhum perfil corresponde à pesquisa." : "Ainda não há perfis. Use o formulário acima para criar o primeiro.";
                 document.getElementById("ghost-profile-list").innerHTML = profileState.ghosts.length
                     ? profileState.ghosts.map(person => {
-                        const records = appointments.filter(record => sameProfilePerson(record, person))
-                            .sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt));
+                        const records = appointmentsForPerson(person);
                         return `<article class="profile-card">
                             <div class="profile-card-heading"><div><p class="eyebrow">Histórico preservado</p><h2>${escapeHtml(person.name)}</h2></div>
                                 <span class="profile-ghost-count">Sem perfil ativo</span></div>
                             <p class="queue-meta">Perfil anterior #${escapeHtml(person.formerProfileId || "—")}</p>
                             ${person.cpf ? `<p class="queue-meta">CPF ${escapeHtml(formatCpf(person.cpf))}</p>` : ""}
-                            <details><summary>Ver histórico (${records.length} atendimentos)</summary>
-                                <div class="profile-timeline">${records.length ? records.map(record => `<article class="profile-timeline-item">
-                                    <strong>${escapeHtml(formatDateTime(record.createdAt))} · ${escapeHtml(displayRouteName(record.encaminhamento || "Atendimento"))}</strong>
-                                </article>`).join("") : `<p>Nenhum atendimento associado a este registro.</p>`}</div>
+                            <details data-ghost-timeline="${escapeHtml(person.id)}">
+                                <summary>Ver histórico (${records.length} atendimentos)</summary>
+                                <div class="profile-timeline" data-profile-timeline-content></div>
                             </details>
                         </article>`;
                     }).join("")
                     : `<p class="hint">Nenhum registro fantasma.</p>`;
                 document.getElementById("profile-undo").disabled = !profileUndoAction;
-                renderProfileOptions();
+            }
+
+            function renderProfileTimelineOnExpand(event) {
+                const details = event.target;
+                if (!details?.matches?.("details[data-profile-timeline], details[data-ghost-timeline]")
+                    || !details.open) return;
+                const content = details.querySelector("[data-profile-timeline-content]");
+                if (!content || content.dataset.rendered === "true") return;
+
+                const profileId = details.dataset.profileTimeline;
+                const profile = profileId
+                    ? profileState.profiles.find(item => item.id === profileId)
+                    : null;
+                const ghost = details.dataset.ghostTimeline
+                    ? profileState.ghosts.find(person => person.id === details.dataset.ghostTimeline)
+                    : null;
+                const records = profile ? profileAppointments(profile)
+                    : ghost ? appointmentsForPerson(ghost) : [];
+                content.innerHTML = records.length
+                    ? records.map(record => `<article class="profile-timeline-item">
+                        <strong>${escapeHtml(formatDateTime(record.createdAt))} · ${escapeHtml(record.nome || "Sem nome")}</strong>
+                        <p>${escapeHtml(displayRouteName(record.encaminhamento || "Atendimento"))}
+                            ${profile && record.profileId !== profile.id ? " · Histórico ainda sem vínculo de perfil" : ""}</p>
+                        ${profile && !record.profileId
+                            ? `<button class="button-secondary" type="button" data-profile-link-record="${escapeHtml(profile.id)}" data-record-id="${escapeHtml(record.id)}">Vincular ao Perfil #${escapeHtml(profile.id)}</button>`
+                            : ""}
+                    </article>`).join("")
+                    : `<p>Nenhum atendimento associado.</p>`;
+                content.dataset.rendered = "true";
             }
 
             function profileInactiveCutoff() {
@@ -8206,7 +8346,11 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 document.getElementById("pending-profile-undo").addEventListener("click", undoProfileMutation);
                 profilesTab.addEventListener("click", () => selectMainTab("profiles"));
                 pendingProfilesTab.addEventListener("click", () => selectMainTab("pending-profiles"));
-                document.getElementById("profile-list").addEventListener("click", async event => {
+                const profileList = document.getElementById("profile-list");
+                const ghostProfileList = document.getElementById("ghost-profile-list");
+                profileList.addEventListener("toggle", renderProfileTimelineOnExpand, true);
+                ghostProfileList.addEventListener("toggle", renderProfileTimelineOnExpand, true);
+                profileList.addEventListener("click", async event => {
                     const button = event.target.closest("button");
                     if (!button) return;
                     if (button.dataset.profileRemoveMember) {
@@ -8331,35 +8475,26 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 });
                 const inactivityInput = document.getElementById("profile-inactivity-years");
                 inactivityInput.value = String(inactivityYears);
-                document.getElementById("appointment-profile-id").addEventListener("change", () => {
-                    if (editingAppointmentId) {
-                        const selected = document.getElementById("appointment-profile-id").value;
-                        if (!selected) return;
-                        const profile = profileState.profiles.find(item => item.id === selected);
-                        const person = {
-                            nome: nameInput.value,
-                            cpf: cpfInput.value.replace(/\D/g, "")
-                        };
-                        if (profile && !profile.members.some(member => sameProfilePerson(person, member))) {
-                            showToast("Selecione somente o perfil que já contém esta pessoa. Cadastre integrantes na consulta de perfis.");
-                            document.getElementById("appointment-profile-id").value =
-                                appointments.find(item => item.id === editingAppointmentId)?.profileId || "";
-                        }
-                    }
-                });
                 window.setInterval(renderPendingProfiles, 60 * 60 * 1000);
             }
 
             function renderAll() {
-                renderDashboard();
-                renderQueues();
-                renderHistory();
-                updateExportDates();
-                renderPaaHistory();
+                if (document.body.classList.contains("server-lite-mode")) {
+                    updateSyncIndicator();
+                    return;
+                }
+                const attendanceVisible = !attendancePanel.hidden;
+                const queuePanel = queueDashboards.closest(".tab-panel");
+                if (attendanceVisible) {
+                    renderDashboard();
+                    renderHistory();
+                }
+                if (queuePanel && !queuePanel.hidden) renderQueues();
+                if (!paaPanel.hidden) renderPaaHistory();
                 updateAdminOperationsStatus();
-                renderProfiles();
-                renderPendingProfiles();
-                renderTechnicalSession();
+                if (!document.getElementById("profiles-panel").hidden) renderProfiles();
+                if (!document.getElementById("pending-profiles-panel").hidden) renderPendingProfiles();
+                if (!technicalSessionPanel.hidden) renderTechnicalSession();
             }
 
             function selectMainTab(tab) {
@@ -8403,6 +8538,16 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 document.getElementById("profiles-panel").hidden = !showProfiles;
                 document.getElementById("pending-profiles-panel").hidden = !showPendingProfiles;
                 paaPanel.hidden = !showPaa;
+                if (showQueues) renderQueues();
+                if (showTechnicalSession) renderTechnicalSession();
+                if (showPaa) renderPaaHistory();
+                if (showProfiles) renderProfiles();
+                if (showPendingProfiles) renderPendingProfiles();
+                if (!showQueues && !showTechnicalSession && !showPaa
+                    && !showProfiles && !showPendingProfiles && !attendancePanel.hidden) {
+                    renderDashboard();
+                    renderHistory();
+                }
             }
 
             function setupModuleTabs() {
@@ -8678,13 +8823,23 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     ["Técnico(s)", record => record.assistente],
                     ["Encaminhamento", record => displayRouteName(record.encaminhamento)]
                 ];
+                if (document.getElementById("export-format").value === "csv") {
+                    downloadCsv(`atendimentos-${suffix}.csv`, [
+                        columns.map(([label]) => label),
+                        ...records.map(record => columns.map(([, value]) => value(record)))
+                    ]);
+                    document.getElementById("export-menu").hidden = true;
+                    document.getElementById("export-toggle").setAttribute("aria-expanded", "false");
+                    showToast(`${records.length} ${records.length === 1 ? "atendimento exportado" : "atendimentos exportados"} para .csv.`);
+                    return;
+                }
                 const escapeXml = value => String(value ?? "")
                     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
                     .replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[character]);
                 const cell = (value, style = "Cell", mergeAcross = "") => `<Cell ss:StyleID="${style}"${mergeAcross}><Data ss:Type="String">${escapeXml(value)}</Data></Cell>`;
                 const headers = columns.map(([label]) => cell(label, "Header")).join("");
                 const rows = records.map(record => `<Row ss:AutoFitHeight="1">${columns.map(([, value]) => cell(value(record))).join("")}</Row>`).join("");
-                const title = `Atendimento - CRAS Ouro Preto | ${periodLabel}`;
+                const title = `Atendimento - CRAS | ${periodLabel}`;
                 const worksheet = `<?xml version="1.0"?>
 <?mso-application progid="Excel.Sheet"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet" xmlns:html="http://www.w3.org/TR/REC-html40">
@@ -8712,6 +8867,27 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 document.getElementById("export-menu").hidden = true;
                 document.getElementById("export-toggle").setAttribute("aria-expanded", "false");
                 showToast(`${records.length} ${records.length === 1 ? "atendimento exportado" : "atendimentos exportados"}.`);
+            }
+
+            function serializeCsvRows(rows) {
+                const serializeCell = value => {
+                    const text = String(value ?? "");
+                    const safeText = /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
+                    return `"${safeText.replace(/"/g, '""')}"`;
+                };
+                return `\uFEFF${rows.map(row => row.map(serializeCell).join(";")).join("\r\n")}\r\n`;
+            }
+
+            function downloadCsv(filename, rows) {
+                const blob = new Blob([serializeCsvRows(rows)], { type: "text/csv;charset=utf-8;" });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = filename;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
             }
 
             function downloadJson(filename, data) {
@@ -9813,10 +9989,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     nome: nameInput.value,
                     cpf: cpfInput.value.replace(/\D/g, "")
                 };
-                const explicitProfileId = document.getElementById("appointment-profile-id").value;
                 const matchingProfiles = findProfileMemberships(enteredPerson);
-                let linkedProfileId = explicitProfileId
-                    || (editingAppointmentId ? currentRecord?.profileId || "" : "");
+                let linkedProfileId = editingAppointmentId ? currentRecord?.profileId || "" : "";
                 let nextProfileState = profileState;
                 if (!linkedProfileId && matchingProfiles.length === 1) {
                     linkedProfileId = matchingProfiles[0].profile.id;
@@ -9843,9 +10017,9 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     nacionalidade: nationalityValue.value,
                     profileId: linkedProfileId,
                     profileKey: linkedProfile?.syncId || "",
-                    receptionObservation: activeUser?.role === "reception"
-                        ? receptionObservationInput.value.trim()
-                        : currentRecord?.receptionObservation || "",
+                    ...(currentRecord?.receptionObservation
+                        ? { receptionObservation: currentRecord.receptionObservation }
+                        : {}),
                     assistente: assistantUser?.name || "",
                     cadastradora: caseworkerUser?.name || "",
                     encaminhamentos: activeServices.map(service => service.route),
@@ -10071,6 +10245,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             });
             document.getElementById("report-generate").addEventListener("click", generateCustomReport);
             document.getElementById("report-export-ods").addEventListener("click", exportCustomReportToOds);
+            document.getElementById("report-export-csv").addEventListener("click", exportCustomReportToCsv);
             document.querySelectorAll("input[name='report-column']").forEach(input =>
                 input.addEventListener("change", updateReportColumnOptions));
             updateReportColumnOptions();
@@ -10906,7 +11081,12 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
 
             await processQueueTimers();
             window.setInterval(processQueueTimers, 30_000);
-            window.setInterval(renderQueues, 30_000);
+            window.setInterval(() => {
+                const queuePanel = queueDashboards.closest(".tab-panel");
+                if (document.visibilityState === "visible" && queuePanel && !queuePanel.hidden) {
+                    renderQueues();
+                }
+            }, 30_000);
             if (window.CRASDesktop) {
                 scheduleLocalSnapshotPersist();
                 window.setInterval(() => {

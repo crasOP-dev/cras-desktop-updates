@@ -79,6 +79,7 @@ CENTRAL_SERVICE_TYPE = "_cras-central._tcp.local."
 MACHINE_EXPORT_FORMAT = "cras-ouro-preto-machine-export"
 MACHINE_EXPORT_VERSION = 1
 TECHNICAL_E2EE_SETTING = "cras-ouro-preto-technical-e2ee-v1"
+PROFILE_STATE_SETTING = "cras-ouro-preto-perfis-familiares-v1"
 
 PBKDF2_ITERATIONS = 200_000
 MOBILE_ACCESS_ITERATIONS = 600_000
@@ -540,6 +541,227 @@ def validate_snapshot(snapshot: object) -> dict:
     return snapshot
 
 
+def deduplicate_snapshot_profiles(snapshot: dict) -> bool:
+    settings = snapshot.get("settings")
+    profile_state = settings.get(PROFILE_STATE_SETTING) if isinstance(settings, dict) else None
+    if not isinstance(profile_state, dict):
+        return False
+    original_profiles = profile_state.get("profiles")
+    if isinstance(original_profiles, dict):
+        profiles = [
+            {**profile, "syncId": profile.get("syncId") or sync_id}
+            for sync_id, profile in original_profiles.items()
+            if isinstance(profile, dict)
+        ]
+    elif isinstance(original_profiles, list):
+        profiles = [profile for profile in original_profiles if isinstance(profile, dict)]
+    else:
+        return False
+    if not profiles:
+        return False
+
+    def cpf_key(person: dict) -> str:
+        return re.sub(r"\D", "", str(person.get("cpf") or ""))
+
+    def name_key(person: dict) -> str:
+        return " ".join(str(person.get("nome") or person.get("name") or "").split()).casefold()
+
+    def profile_order(profile: dict) -> tuple:
+        profile_id = str(profile.get("id") or "")
+        try:
+            numeric_id = int(profile_id)
+        except ValueError:
+            numeric_id = 2**63 - 1
+        return numeric_id, str(profile.get("createdAt") or ""), str(profile.get("syncId") or "")
+
+    parents = list(range(len(profiles)))
+
+    def find(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        left_root, right_root = find(left), find(right)
+        if left_root != right_root:
+            parents[max(left_root, right_root)] = min(left_root, right_root)
+
+    profile_indexes_by_cpf: dict[str, set[int]] = {}
+    profile_indexes_by_name: dict[str, dict[str, set[int]]] = {}
+    for index, profile in enumerate(profiles):
+        for member in profile.get("members", []):
+            if not isinstance(member, dict):
+                continue
+            cpf, name = cpf_key(member), name_key(member)
+            if cpf:
+                profile_indexes_by_cpf.setdefault(cpf, set()).add(index)
+            if name:
+                group = profile_indexes_by_name.setdefault(
+                    name, {"cpfs": set(), "with_cpf": set(), "without_cpf": set()}
+                )
+                group["with_cpf" if cpf else "without_cpf"].add(index)
+                if cpf:
+                    group["cpfs"].add(cpf)
+
+    for indexes in profile_indexes_by_cpf.values():
+        ordered_indexes = sorted(indexes)
+        for index in ordered_indexes[1:]:
+            union(ordered_indexes[0], index)
+    for group in profile_indexes_by_name.values():
+        if len(group["cpfs"]) == 1:
+            indexes = group["with_cpf"] | group["without_cpf"]
+        else:
+            indexes = group["without_cpf"]
+        ordered_indexes = sorted(indexes)
+        for index in ordered_indexes[1:]:
+            union(ordered_indexes[0], index)
+
+    grouped_profiles: dict[int, list[dict]] = {}
+    for index, profile in enumerate(profiles):
+        grouped_profiles.setdefault(find(index), []).append(profile)
+
+    old_id_roots: dict[str, set[int]] = {}
+    old_sync_roots: dict[str, int] = {}
+    for index, profile in enumerate(profiles):
+        root = find(index)
+        if profile.get("id"):
+            old_id_roots.setdefault(str(profile["id"]), set()).add(root)
+        if profile.get("syncId"):
+            old_sync_roots[str(profile["syncId"])] = root
+
+    merged_profiles: list[dict] = []
+    root_to_profile: dict[int, dict] = {}
+    for root, group in grouped_profiles.items():
+        ordered_profiles = sorted(group, key=profile_order)
+        canonical_profile = ordered_profiles[0]
+        name_cpfs: dict[str, set[str]] = {}
+        for profile in group:
+            for member in profile.get("members", []):
+                if isinstance(member, dict) and cpf_key(member) and name_key(member):
+                    name_cpfs.setdefault(name_key(member), set()).add(cpf_key(member))
+        members_by_identity: dict[str, dict] = {}
+        for profile in ordered_profiles:
+            for member in profile.get("members", []):
+                if not isinstance(member, dict):
+                    continue
+                cpf, name = cpf_key(member), name_key(member)
+                if cpf:
+                    identity = f"cpf:{cpf}"
+                elif name and len(name_cpfs.get(name, set())) == 1:
+                    identity = f"cpf:{next(iter(name_cpfs[name]))}"
+                else:
+                    identity = f"name:{name or member.get('id', '')}"
+                existing = members_by_identity.get(identity)
+                if existing is None:
+                    members_by_identity[identity] = dict(member)
+                else:
+                    for key, value in member.items():
+                        if existing.get(key) in (None, "") and value not in (None, ""):
+                            existing[key] = value
+        members = list(members_by_identity.values())
+        responsible_id = canonical_profile.get("responsibleMemberId")
+        if not any(member.get("id") == responsible_id for member in members):
+            responsible_id = members[0].get("id", "") if members else ""
+        merged_profile = {
+            **canonical_profile,
+            "members": members,
+            "responsibleMemberId": responsible_id,
+        }
+        created_at_values = [str(profile.get("createdAt") or "") for profile in ordered_profiles]
+        created_at_values = [value for value in created_at_values if value]
+        if created_at_values:
+            merged_profile["createdAt"] = min(created_at_values)
+        merged_profile["lastReminderAt"] = max(
+            (str(profile.get("lastReminderAt") or "") for profile in ordered_profiles),
+            default="",
+        )
+        merged_profiles.append(merged_profile)
+        root_to_profile[root] = merged_profile
+
+    merged_profiles.sort(key=profile_order)
+    used_ids: set[str] = set()
+    for profile in merged_profiles:
+        profile_id = str(profile.get("id") or "")
+        normalized_id = str(int(profile_id)) if profile_id.isdigit() else ""
+        if normalized_id and int(normalized_id) > 0 and normalized_id not in used_ids:
+            profile["id"] = normalized_id
+            used_ids.add(normalized_id)
+            continue
+        next_id = 1
+        while str(next_id) in used_ids:
+            next_id += 1
+        profile["id"] = str(next_id)
+        used_ids.add(profile["id"])
+
+    profile_by_old_id: dict[str, dict] = {}
+    for old_id, roots in old_id_roots.items():
+        root = min(roots, key=lambda item: profile_order(root_to_profile[item]))
+        profile_by_old_id[old_id] = root_to_profile[root]
+    profile_by_old_sync = {
+        sync_id: root_to_profile[root] for sync_id, root in old_sync_roots.items()
+    }
+    original_appointments = canonical(snapshot.get("appointments", []))
+    for record in snapshot.get("appointments", []):
+        if not isinstance(record, dict):
+            continue
+        profile = profile_by_old_sync.get(str(record.get("profileKey") or ""))
+        if profile is None:
+            profile = profile_by_old_id.get(str(record.get("profileId") or ""))
+        if profile is not None:
+            record["profileId"] = str(profile["id"])
+            if profile.get("syncId"):
+                record["profileKey"] = str(profile["syncId"])
+
+    source_ghosts = profile_state.get("ghosts", [])
+    ghosts = list(source_ghosts.values()) if isinstance(source_ghosts, dict) else source_ghosts
+    if not isinstance(ghosts, list):
+        ghosts = []
+    active_cpfs = {
+        cpf_key(member)
+        for profile in merged_profiles for member in profile["members"]
+        if cpf_key(member)
+    }
+    active_names: dict[str, set[str]] = {}
+    for profile in merged_profiles:
+        for member in profile["members"]:
+            name, cpf = name_key(member), cpf_key(member)
+            if name:
+                active_names.setdefault(name, set()).add(cpf)
+    unique_ghosts: dict[str, dict] = {}
+    for ghost in ghosts:
+        if not isinstance(ghost, dict):
+            continue
+        cpf, name = cpf_key(ghost), name_key(ghost)
+        if cpf and cpf in active_cpfs:
+            continue
+        if not cpf and name and len(active_names.get(name, set())) == 1:
+            continue
+        identity = f"cpf:{cpf}" if cpf else f"name:{name or ghost.get('id', '')}"
+        unique_ghosts.setdefault(identity, ghost)
+
+    if isinstance(original_profiles, dict):
+        new_profiles = {
+            str(profile["syncId"]): profile for profile in merged_profiles if profile.get("syncId")
+        }
+    else:
+        new_profiles = merged_profiles
+    if isinstance(source_ghosts, dict):
+        new_ghosts = {
+            str(ghost.get("id")): ghost
+            for ghost in unique_ghosts.values() if ghost.get("id")
+        }
+    else:
+        new_ghosts = list(unique_ghosts.values())
+    original_profile_state = canonical(profile_state)
+    profile_state["profiles"] = new_profiles
+    profile_state["ghosts"] = new_ghosts
+    return (
+        original_profile_state != canonical(profile_state)
+        or original_appointments != canonical(snapshot.get("appointments", []))
+    )
+
+
 def machine_export_value(value: object) -> object:
     if isinstance(value, dict):
         return {
@@ -987,6 +1209,27 @@ class PeerStore:
                     "DELETE FROM metadata WHERE key IN "
                     "('pairing_key', 'peer_directory', 'manual_addresses')"
                 )
+        with closing(self.connect()) as db:
+            with db:
+                row = db.execute(
+                    "SELECT payload FROM current_snapshot WHERE id = 1"
+                ).fetchone()
+                if row:
+                    snapshot = validate_snapshot(json.loads(row[0]))
+                    if deduplicate_snapshot_profiles(snapshot):
+                        db.execute(
+                            "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
+                            (canonical(validate_snapshot(snapshot)),),
+                        )
+                for peer_id, peer_payload in db.execute(
+                    "SELECT peer_id, payload FROM peer_bases"
+                ).fetchall():
+                    peer_snapshot = validate_snapshot(json.loads(peer_payload))
+                    if deduplicate_snapshot_profiles(peer_snapshot):
+                        db.execute(
+                            "UPDATE peer_bases SET payload = ? WHERE peer_id = ?",
+                            (canonical(validate_snapshot(peer_snapshot)), peer_id),
+                        )
 # OTIMIZAÇÃO 2: Configuração do SQLite para não travar a escrita em disco
     def connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=15)
@@ -1931,6 +2174,7 @@ class PeerStore:
                 self.ensure_people_snapshot(
                     db, valid_snapshot, bool(central_row and central_row[0] == "true")
                 )
+                deduplicate_snapshot_profiles(valid_snapshot)
                 db.execute(
                     "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
                     (canonical(valid_snapshot),),
@@ -1961,6 +2205,7 @@ class PeerStore:
         people_supplied = isinstance(snapshot, dict) and "people" in snapshot
         valid_snapshot = validate_snapshot(snapshot)
         valid_peer_base = validate_snapshot(peer_base)
+        deduplicate_snapshot_profiles(valid_peer_base)
         if actor_role is not None and (
             not isinstance(actor_role, str) or actor_role not in VALID_USER_ROLES
         ):
@@ -1992,6 +2237,7 @@ class PeerStore:
                 self.ensure_people_snapshot(
                     db, valid_snapshot, bool(central_row and central_row[0] == "true")
                 )
+                deduplicate_snapshot_profiles(valid_snapshot)
                 payload = canonical(valid_snapshot)
                 db.execute(
                     "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
@@ -2141,6 +2387,7 @@ class PeerStore:
                 self.ensure_people_snapshot(
                     db, merged, bool(central_row and central_row[0] == "true")
                 )
+                deduplicate_snapshot_profiles(merged)
                 central_users = merged["settings"].get("cras-ouro-preto-usuarios-v1", [])
                 if isinstance(central_users, list):
                     profiles = {
@@ -3932,7 +4179,7 @@ def main() -> None:
             )
     try:
         webview.create_window(
-            "Atendimento | CRAS Ouro Preto",
+            "Atendimento | CRAS",
             f"http://127.0.0.1:{PORT}/",
             width=1360,
             height=900,
