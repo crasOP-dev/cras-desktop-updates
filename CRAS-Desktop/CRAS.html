@@ -549,7 +549,7 @@
                             </div>
                             <input id="numero" name="numero" type="hidden">
                             <div class="field field-nationality">
-                                <span class="field-label">Nacionalidade <span class="required">*</span></span>
+                                <span class="field-label">Nacionalidade</span>
                                 <div class="route-picker nationality-picker">
                                     <button class="route-trigger" id="nationality-trigger" type="button"
                                         aria-expanded="false" aria-controls="nationality-options">
@@ -713,41 +713,6 @@
                     </div>
                 </div>
                 <div class="export-dock">
-                    <section class="export-menu" id="export-menu" aria-label="Opções de exportação" hidden>
-                        <section aria-labelledby="spreadsheet-export-title">
-                            <h3 id="spreadsheet-export-title">Exportar para planilha</h3>
-                            <label class="export-small-label" for="export-format">Formato da planilha</label>
-                            <select class="select-input" id="export-format" aria-label="Formato da planilha">
-                                <option value="xls">Excel formatado (.xls)</option>
-                                <option value="csv">CSV (.csv)</option>
-                            </select>
-                            <button class="export-latest" id="export-latest" type="button">Exportar último dia</button>
-                            <div class="export-divider"></div>
-                            <label class="export-small-label" for="export-date">Escolher outro dia</label>
-                            <div class="export-date-row">
-                                <select class="select-input" id="export-date" aria-label="Dia para exportar">
-                                    <option value="">Nenhum dia disponível</option>
-                                </select>
-                                <button id="export-selected" type="button">Exportar</button>
-                            </div>
-                            <label class="export-small-label" for="export-month">Escolher mês para exportar</label>
-                            <div class="export-date-row">
-                                <select class="select-input" id="export-month" aria-label="Mês para exportar">
-                                    <option value="">Nenhum mês disponível</option>
-                                </select>
-                                <button id="export-month-selected" type="button">Exportar mês</button>
-                            </div>
-                            <button class="export-all" id="export-all" type="button">Exportar todos os dias</button>
-                        </section>
-                        <div class="export-divider"></div>
-                        <section aria-labelledby="json-export-title">
-                            <h3 id="json-export-title">Backup do histórico e configurações (.json)</h3>
-                            <div class="backup-actions">
-                                <button id="backup-export" type="button">Exportar backup para JSON</button>
-                                <button id="backup-import" type="button">Importar backup de arquivo JSON</button>
-                            </div>
-                        </section>
-                    </section>
                     <button class="export-main" id="export-toggle" type="button" aria-expanded="false"
                         aria-controls="export-menu">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -758,6 +723,159 @@
                         Exportação
                     </button>
                 </div>
+                <section class="export-dialog-overlay" id="export-menu" hidden>
+                    <div class="export-dialog" role="dialog" aria-modal="true"
+                        aria-labelledby="spreadsheet-export-title" tabindex="-1">
+                        <header class="export-dialog-header">
+                            <div class="export-dialog-heading">
+                                <span class="export-dialog-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                        <path d="M5 3.5h10l4 4v13H5z" />
+                                        <path d="M15 3.5v5h4M8 12h8M8 15.5h8M8 19h4" />
+                                    </svg>
+                                </span>
+                                <div>
+                                    <h2 id="spreadsheet-export-title">Exportar para planilha</h2>
+                                    <p>Escolha as datas e as colunas que vão entrar no arquivo.</p>
+                                </div>
+                            </div>
+                            <button class="export-dialog-close" id="export-close" type="button"
+                                aria-label="Fechar exportação">×</button>
+                        </header>
+                        <div class="export-dialog-content">
+                            <section class="export-section" aria-labelledby="export-dates-title">
+                                <h3 id="export-dates-title">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                                        aria-hidden="true">
+                                        <rect x="4" y="6" width="16" height="14" rx="2" />
+                                        <path d="M8 3.5v5M16 3.5v5M4 10h16" />
+                                    </svg>
+                                    Datas da exportação
+                                </h3>
+                                <div class="export-date-controls">
+                                    <div class="export-mode-field">
+                                        <span class="export-field-label">Selecionar por</span>
+                                        <div class="export-mode-tabs" role="group" aria-label="Período da exportação">
+                                            <button type="button" data-export-mode="date" aria-pressed="false">Data</button>
+                                            <button type="button" data-export-mode="month" aria-pressed="false">Mês inteiro</button>
+                                            <button type="button" data-export-mode="period" aria-pressed="true">Período</button>
+                                        </div>
+                                    </div>
+                                    <div class="export-mode-panel" data-export-mode-panel="date" hidden>
+                                        <label class="export-field-label" for="export-date">Data</label>
+                                        <select class="select-input" id="export-date" aria-label="Data para exportar">
+                                            <option value="">Nenhum dia disponível</option>
+                                        </select>
+                                    </div>
+                                    <div class="export-mode-panel" data-export-mode-panel="month" hidden>
+                                        <label class="export-field-label" for="export-month">Mês inteiro</label>
+                                        <select class="select-input" id="export-month" aria-label="Mês para exportar">
+                                            <option value="">Nenhum mês disponível</option>
+                                        </select>
+                                    </div>
+                                    <div class="export-mode-panel export-period-fields" data-export-mode-panel="period">
+                                        <div>
+                                            <label class="export-field-label" for="report-date-from">Data inicial</label>
+                                            <input class="text-input" id="report-date-from" type="date" required>
+                                        </div>
+                                        <div>
+                                            <label class="export-field-label" for="report-date-to">Data final</label>
+                                            <input class="text-input" id="report-date-to" type="date" required>
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
+                            <section class="export-section" aria-labelledby="export-columns-title">
+                                <div class="export-section-heading">
+                                    <div>
+                                        <h3 id="export-columns-title">
+                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                                                aria-hidden="true">
+                                                <rect x="4" y="4" width="16" height="16" rx="2" />
+                                                <path d="M4 9h16M9 9v11" />
+                                            </svg>
+                                            Colunas da planilha
+                                        </h3>
+                                        <p>Escolha o que exportar e como ordenar os dados.</p>
+                                    </div>
+                                    <label class="export-sort-control" for="report-sort">
+                                        <span class="export-field-label">Ordenação</span>
+                                        <select class="select-input" id="report-sort">
+                                            <option value="date-asc">Mais antigos primeiro</option>
+                                            <option value="date-desc">Mais recentes primeiro</option>
+                                            <option value="name-asc">Nome (A–Z)</option>
+                                        </select>
+                                    </label>
+                                </div>
+                                <details class="export-filters" id="report-menu">
+                                    <summary>Filtros adicionais</summary>
+                                    <p class="report-menu-intro">Refine os registros por atendente, encaminhamento, nome ou perfil.</p>
+                                    <div class="report-controls">
+                                        <div><label class="filter-label" for="report-assistant">Atendente</label><select
+                                                class="select-input" id="report-assistant">
+                                                <option value="">Todas</option>
+                                            </select></div>
+                                        <div><label class="filter-label" for="report-route">Tipo de encaminhamento</label><select
+                                                class="select-input" id="report-route">
+                                                <option value="">Todos</option>
+                                            </select></div>
+                                        <div><label class="filter-label" for="report-name">Nome</label><input class="text-input"
+                                                id="report-name" type="search" placeholder="Filtrar por nome"></div>
+                                        <div><label class="filter-label" for="report-profile-id">ID do perfil</label><select
+                                                class="select-input" id="report-profile-id">
+                                                <option value="">Todos</option>
+                                            </select></div>
+                                    </div>
+                                </details>
+                                <div class="panel report-results" id="report-results" hidden>
+                                    <div class="table-wrap export-preview-wrap">
+                                        <table class="history-table export-preview-table" aria-label="Prévia das colunas e registros">
+                                            <thead id="report-head"></thead>
+                                            <tbody id="report-body"></tbody>
+                                        </table>
+                                    </div>
+                                    <div class="report-empty" id="report-empty" hidden>Nenhum atendimento encontrado para os critérios escolhidos.</div>
+                                </div>
+                                <p class="report-status" id="report-status" role="status" aria-live="polite"></p>
+                                <p class="report-results-count" id="report-results-count" aria-live="polite"></p>
+                            </section>
+                            <details class="export-backup">
+                                <summary id="json-export-title">Backup do histórico e configurações (.json)</summary>
+                                <p>O backup inclui os dados do histórico e as configurações deste dispositivo.</p>
+                                <div class="backup-actions">
+                                    <button id="backup-export" type="button">Exportar backup para JSON</button>
+                                    <button id="backup-import" type="button">Importar backup de arquivo JSON</button>
+                                </div>
+                            </details>
+                        </div>
+                        <footer class="export-dialog-footer">
+                            <label class="export-format-control" for="export-format">
+                                <span class="export-dialog-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                        <path d="M5 3.5h10l4 4v13H5zM15 3.5v5h4M8 12h8M8 15.5h8M8 19h5" />
+                                    </svg>
+                                </span>
+                                <span><strong>Arquivo <span id="export-format-label">.csv</span></strong>
+                                    <small>Somente as colunas marcadas serão incluídas.</small></span>
+                                <select class="select-input" id="export-format" aria-label="Formato do arquivo">
+                                    <option value="csv">.csv</option>
+                                    <option value="xls">Excel (.xls)</option>
+                                    <option value="ods">OpenDocument (.ods)</option>
+                                </select>
+                            </label>
+                            <div class="export-dialog-actions">
+                                <button class="button-secondary" id="export-cancel" type="button">Cancelar</button>
+                                <button class="button-primary" id="export-confirm" type="button" disabled>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                                        aria-hidden="true">
+                                        <path d="M12 3v12m0 0 4-4m-4 4-4-4M5 17v3h14v-3" />
+                                    </svg>
+                                    Exportar para .csv
+                                </button>
+                            </div>
+                        </footer>
+                    </div>
+                </section>
                 <p class="filter-intro">Use um ou mais campos para localizar um atendimento. Deixe em branco para
                     mostrar todos. Atalhos: Alt+Shift+F para pesquisar, Alt+Shift+N para novo atendimento e Alt+Shift+Q para abrir as filas.</p>
                 <div class="panel filter-panel" aria-label="Filtros do histórico">
@@ -803,73 +921,6 @@
                     <button class="button-secondary filter-clear" id="clear-filters" type="button">Limpar
                         filtros</button>
                 </div>
-                <details class="panel report-menu" id="report-menu">
-                    <summary>Montar tabela personalizada por período</summary>
-                    <p class="report-menu-intro">Escolha as datas, o técnico (opcional) e as colunas que deseja
-                        exibir. Todas as colunas começam selecionadas.</p>
-                    <div class="report-controls">
-                        <div><label class="filter-label" for="report-date-from">De</label><input class="text-input"
-                                id="report-date-from" type="date" required></div>
-                        <div><label class="filter-label" for="report-date-to">Até</label><input class="text-input"
-                                id="report-date-to" type="date" required></div>
-                        <div><label class="filter-label" for="report-assistant">Atendente</label><select
-                                class="select-input" id="report-assistant">
-                                <option value="">Todas</option>
-                            </select></div>
-                            <div><label class="filter-label" for="report-route">Tipo de encaminhamento</label><select
-                                    class="select-input" id="report-route">
-                                    <option value="">Todos</option>
-                                </select></div>
-                            <div><label class="filter-label" for="report-name">Nome</label><input class="text-input"
-                                    id="report-name" type="search" placeholder="Filtrar por nome"></div>
-                            <div><label class="filter-label" for="report-profile-id">ID do perfil</label><select
-                                    class="select-input" id="report-profile-id">
-                                    <option value="">Todos</option>
-                                </select></div>
-                        <fieldset class="report-columns">
-                                <legend>Prévia das colunas — desmarque para ocultar</legend>
-                            <div class="report-columns-grid">
-                                <label class="report-column-option"><input type="checkbox" name="report-column"
-                                        value="createdAt" checked> Data e hora</label>
-                                <label class="report-column-option"><input type="checkbox" name="report-column"
-                                        value="nome" checked> Nome</label>
-                                <label class="report-column-option"><input type="checkbox" name="report-column"
-                                        value="endereco" checked> Endereço</label>
-                                <label class="report-column-option"><input type="checkbox" name="report-column"
-                                        value="cpf" checked> CPF</label>
-                                <label class="report-column-option"><input type="checkbox" name="report-column"
-                                        value="telefone" checked> Telefone</label>
-                                <label class="report-column-option"><input type="checkbox" name="report-column"
-                                        value="nacionalidade" checked> Nacionalidade</label>
-                                <label class="report-column-option"><input type="checkbox" name="report-column"
-                                        value="assistente" checked> Técnico(s)</label>
-                                <label class="report-column-option"><input type="checkbox" name="report-column"
-                                        value="encaminhamento" checked> Encaminhamento</label>
-                                <label class="report-column-option"><input type="checkbox" name="report-column"
-                                        value="profileId" checked> ID do perfil</label>
-                            </div>
-                        </fieldset>
-                        <button class="button-primary report-generate" id="report-generate" type="button">Gerar
-                            tabela</button>
-                        <p class="report-status" id="report-status" role="status" aria-live="polite"></p>
-                    </div>
-                    <section class="panel report-results" id="report-results" aria-label="Tabela personalizada" hidden>
-                        <div class="report-results-head">
-                            <h3>Atendimentos no período</h3>
-                            <p class="report-results-count" id="report-results-count"></p>
-                            <button class="button-secondary" id="report-export-ods" type="button">Exportar .ods</button>
-                            <button class="button-secondary" id="report-export-csv" type="button">Exportar .csv</button>
-                        </div>
-                        <div class="table-wrap">
-                            <table class="history-table">
-                                <thead id="report-head"></thead>
-                                <tbody id="report-body"></tbody>
-                            </table>
-                        </div>
-                        <div class="report-empty" id="report-empty" hidden>Nenhum atendimento encontrado para os critérios
-                            escolhidos.</div>
-                    </section>
-                </details>
                 <div class="history-filter-popover" id="history-filter-popover" hidden></div>
                 <div class="panel table-wrap history-table-wrap">
                     <table class="history-table history-record-table">
@@ -926,7 +977,7 @@
                 <div class="profile-hero-total">
                     <span>Perfis ativos</span>
                     <strong id="profile-total-count">0</strong>
-                    <small>numerados em sequência</small>
+                    <small>IDs fixos, sem renumeração</small>
                 </div>
             </header>
 
@@ -966,14 +1017,25 @@
                 </div>
                 <form id="profile-create-form" class="profile-create-form" novalidate>
                     <div class="field">
-                        <label class="field-label" for="profile-new-name">Nome do primeiro integrante</label>
+                        <label class="field-label" for="profile-new-name">Nome do primeiro integrante <span class="required">*</span></label>
                         <input class="text-input" id="profile-new-name" type="text" maxlength="160" autocomplete="name"
                             required placeholder="Ex.: Maria da Silva">
                     </div>
                     <div class="field">
-                        <label class="field-label" for="profile-new-cpf">CPF <span class="optional-label">opcional</span></label>
+                        <label class="field-label" for="profile-new-cpf">CPF <span class="required">*</span></label>
                         <input class="text-input" id="profile-new-cpf" type="text" inputmode="numeric" maxlength="14"
-                            placeholder="000.000.000-00">
+                            minlength="14" pattern="[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}" required
+                            title="Digite os 11 números do CPF." placeholder="000.000.000-00">
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="profile-new-address">Endereço <span class="optional-label">opcional</span></label>
+                        <input class="text-input" id="profile-new-address" type="text" maxlength="240"
+                            autocomplete="address-line1" placeholder="Rua, bairro e complemento">
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="profile-new-number">Número <span class="optional-label">opcional</span></label>
+                        <input class="text-input" id="profile-new-number" type="text" maxlength="40"
+                            placeholder="Ex.: 12, s/n, fundos">
                     </div>
                     <div class="profile-create-submit">
                         <button class="button-primary" type="submit">
@@ -1093,7 +1155,7 @@
                         <select class="select-input" id="paa-month" required>
                             <option value="">Selecione o mês</option>
                         </select>
-                        <p class="hint">Selecione manualmente um dos próximos quatro meses.</p>
+                        <p class="hint">Selecione o mês atual ou um dos próximos dois meses.</p>
                     </div>
                 </div>
                 <div class="form-footer paa-form">
@@ -1355,10 +1417,10 @@
     </div>
     <div class="profile-dialog-overlay" id="profile-death-dialog-overlay" hidden>
         <section class="profile-dialog" role="alertdialog" aria-modal="true" aria-labelledby="profile-death-dialog-title">
-            <h2 id="profile-death-dialog-title">Confirmar óbito do responsável familiar?</h2>
+            <h2 id="profile-death-dialog-title">Confirmar óbito?</h2>
             <p id="profile-death-dialog-message"></p>
             <label class="profile-dialog-choice"><input id="profile-death-confirm-checkbox" type="checkbox">
-                <span>Confirmo que o responsável familiar faleceu. O perfil será encerrado e seus integrantes ficarão como fantasmas.</span></label>
+                <span>Confirmo o óbito. A pessoa será retirada do perfil ativo; os demais integrantes serão mantidos e a responsabilidade será transferida, se necessário.</span></label>
             <div class="profile-dialog-actions">
                 <button class="button-secondary" id="profile-death-cancel" type="button">Cancelar</button>
                 <button class="button-primary" id="profile-death-confirm" type="button" disabled>Confirmar óbito</button>

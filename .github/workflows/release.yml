@@ -37,7 +37,7 @@ jobs:
             throw "Release tag must use vMAJOR.MINOR.PATCH, for example v1.2.3."
           }
           Set-Content -Path version.txt -Value $version -NoNewline
-          python -m PyInstaller --noconfirm --clean --onefile --windowed `
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx `
             --name CRAS-Desktop `
             --icon "app-icon.ico" `
             --collect-all webview `

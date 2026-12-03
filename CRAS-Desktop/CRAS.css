@@ -2442,6 +2442,450 @@
             margin-top: 9px;
         }
 
+        .export-dialog-overlay {
+            position: fixed;
+            z-index: 80;
+            inset: 0;
+            display: grid;
+            place-items: center;
+            padding: 24px;
+            background: rgba(25, 39, 32, .48);
+            backdrop-filter: blur(2px);
+        }
+
+        .export-dialog-overlay[hidden] {
+            display: none;
+        }
+
+        .export-dialog {
+            width: min(940px, calc(100vw - 32px));
+            max-height: min(900px, calc(100vh - 32px));
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            color: var(--ink);
+            background: var(--paper);
+            border: 1px solid var(--line);
+            border-radius: 20px;
+            box-shadow: 0 24px 80px rgba(16, 36, 25, .24);
+        }
+
+        .export-dialog-header,
+        .export-dialog-footer {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 18px;
+            padding: 16px 26px;
+            background: var(--paper);
+        }
+
+        .export-dialog-header {
+            border-bottom: 1px solid var(--line);
+        }
+
+        .export-dialog-heading,
+        .export-format-control {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            min-width: 0;
+        }
+
+        .export-dialog-icon {
+            width: 42px;
+            height: 42px;
+            flex: 0 0 auto;
+            display: grid;
+            place-items: center;
+            color: var(--green-dark);
+            background: var(--green-soft);
+            border-radius: 13px;
+        }
+
+        .export-dialog-icon svg {
+            width: 20px;
+            height: 20px;
+        }
+
+        .export-dialog-header h2 {
+            margin: 0;
+            font-family: inherit;
+            font-size: 22px;
+            font-weight: 700;
+        }
+
+        .export-dialog-header p {
+            margin: 4px 0 0;
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .export-dialog-close {
+            width: 36px;
+            height: 36px;
+            flex: 0 0 auto;
+            display: grid;
+            place-items: center;
+            padding: 0;
+            color: var(--muted);
+            background: transparent;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            font-size: 23px;
+            line-height: 1;
+        }
+
+        .export-dialog-close:hover {
+            color: var(--ink);
+            background: var(--canvas);
+        }
+
+        .export-dialog-content {
+            overflow: auto;
+            padding: 16px 26px 18px;
+        }
+
+        .export-section {
+            padding: 2px 0 17px;
+        }
+
+        .export-section + .export-section {
+            padding-top: 16px;
+            border-top: 1px solid var(--line);
+        }
+
+        .export-section h3 {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            margin: 0 0 12px;
+            font-size: 14px;
+            font-weight: 700;
+        }
+
+        .export-section h3 svg {
+            width: 16px;
+            height: 16px;
+            color: var(--green-dark);
+        }
+
+        .export-date-controls {
+            display: grid;
+            grid-template-columns: minmax(210px, .92fr) repeat(2, minmax(0, 1fr));
+            align-items: end;
+            gap: 16px;
+        }
+
+        .export-field-label {
+            display: block;
+            margin-bottom: 6px;
+            color: var(--muted);
+            font-size: 11px;
+        }
+
+        .export-mode-tabs {
+            display: flex;
+            gap: 2px;
+            padding: 3px;
+            background: var(--canvas);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+        }
+
+        .export-mode-tabs button {
+            min-height: 34px;
+            flex: 1;
+            padding: 0 9px;
+            color: var(--muted);
+            background: transparent;
+            border: 0;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .export-mode-tabs button[aria-pressed="true"] {
+            color: var(--green-dark);
+            background: var(--paper);
+            box-shadow: 0 1px 3px rgba(20, 40, 30, .12);
+        }
+
+        .export-mode-panel {
+            min-width: 0;
+        }
+
+        .export-mode-panel[hidden] {
+            display: none;
+        }
+
+        .export-mode-panel .select-input,
+        .export-period-fields .text-input,
+        .export-sort-control .select-input {
+            width: 100%;
+            min-width: 0;
+            min-height: 40px;
+            height: 40px;
+            border-radius: 9px;
+        }
+
+        .export-period-fields {
+            grid-column: span 2;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px;
+        }
+
+        .export-section-heading {
+            display: flex;
+            align-items: end;
+            justify-content: space-between;
+            gap: 16px;
+            margin-bottom: 10px;
+        }
+
+        .export-section-heading h3 {
+            margin-bottom: 3px;
+        }
+
+        .export-section-heading p {
+            margin: 0;
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .export-sort-control {
+            width: min(220px, 36%);
+        }
+
+        .export-filters {
+            margin: 10px 0;
+            padding: 0 11px;
+            background: var(--canvas);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+        }
+
+        .export-filters summary,
+        .export-backup summary {
+            padding: 9px 0;
+            color: var(--green-dark);
+            cursor: pointer;
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        .export-filters .report-menu-intro {
+            margin: 0 0 8px;
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .export-filters .report-controls {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 10px;
+            padding-bottom: 11px;
+        }
+
+        .export-filters .report-controls .text-input,
+        .export-filters .report-controls .select-input {
+            min-height: 38px;
+            height: 38px;
+            border-radius: 8px;
+        }
+
+        .export-preview-wrap {
+            max-height: 245px;
+            overflow: auto;
+            border: 1px solid var(--line);
+            border-radius: 11px;
+            box-shadow: none;
+        }
+
+        .history-table.export-preview-table {
+            min-width: 690px;
+            box-shadow: none;
+            border-collapse: separate;
+            border-spacing: 0;
+        }
+
+        .history-table.export-preview-table th {
+            min-width: 86px;
+            padding: 7px 9px;
+            color: var(--ink);
+            background: var(--canvas);
+            font-size: 10px;
+            white-space: nowrap;
+            border-right: 1px solid var(--line);
+            border-bottom: 1px solid var(--line);
+        }
+
+        .history-table.export-preview-table thead tr:nth-child(2) th {
+            padding: 6px 9px;
+            background: #e2f1e9;
+        }
+
+        .history-table.export-preview-table th:last-child,
+        .history-table.export-preview-table td:last-child {
+            border-right: 0;
+        }
+
+        .history-table.export-preview-table td {
+            max-width: 200px;
+            padding: 7px 9px;
+            color: var(--muted);
+            font-size: 10px;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+            overflow: hidden;
+            border-right: 1px solid var(--line);
+            border-bottom: 1px solid var(--line);
+        }
+
+        .export-column-toggle {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 0;
+            font-size: 10px;
+        }
+
+        .export-column-toggle input {
+            width: 14px;
+            height: 14px;
+            flex: 0 0 auto;
+            margin: 0;
+            accent-color: var(--green);
+        }
+
+        .history-table.export-preview-table th:has(.export-column-toggle input:not(:checked)) {
+            color: #a4afa8;
+            background: #edf2ee;
+        }
+
+        .history-table.export-preview-table th.is-disabled,
+        .history-table.export-preview-table td.is-disabled {
+            color: #9aa79f;
+            background: #f3f6f4;
+        }
+
+        .history-table.export-preview-table tbody tr td:first-child,
+        .history-table.export-preview-table tbody tr td:last-child {
+            border-radius: 0;
+        }
+
+        .report-results[hidden] {
+            display: none;
+        }
+
+        .report-empty {
+            padding: 18px;
+            color: var(--muted);
+            font-size: 12px;
+            text-align: center;
+        }
+
+        .report-empty[hidden] {
+            display: none;
+        }
+
+        .report-status {
+            min-height: 0;
+            margin: 7px 0 0;
+            color: var(--red);
+            font-size: 12px;
+        }
+
+        .report-results-count {
+            margin: 7px 0 0;
+            color: var(--muted);
+            font-size: 11px;
+        }
+
+        .export-backup {
+            margin-top: 4px;
+            padding: 0 13px;
+            background: var(--canvas);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+        }
+
+        .export-backup p {
+            margin: 0 0 10px;
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .export-backup .backup-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding-bottom: 12px;
+        }
+
+        .export-dialog-footer {
+            flex-wrap: wrap;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            border-top: 1px solid var(--line);
+        }
+
+        .export-format-control strong,
+        .export-format-control small {
+            display: block;
+        }
+
+        .export-format-control strong {
+            font-size: 12px;
+        }
+
+        .export-format-control small {
+            margin-top: 3px;
+            color: var(--muted);
+            font-size: 10px;
+        }
+
+        .export-format-control .select-input {
+            width: 100px;
+            min-height: 36px;
+            height: 36px;
+            margin-left: 6px;
+            border-radius: 8px;
+        }
+
+        .export-dialog-actions {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 9px;
+        }
+
+        .export-dialog-actions button {
+            min-height: 40px;
+            border-radius: 9px;
+            white-space: nowrap;
+        }
+
+        .export-dialog-actions .button-primary {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            width: auto;
+            padding: 0 15px;
+        }
+
+        .export-dialog-actions svg {
+            width: 16px;
+            height: 16px;
+        }
+
+        .export-dialog-actions .button-primary:disabled {
+            cursor: not-allowed;
+            opacity: .55;
+        }
+
         .toast {
             position: fixed;
             z-index: 8;
@@ -6663,7 +7107,7 @@
 
 .profile-create-form {
             display: grid;
-            grid-template-columns: minmax(0, 1.4fr) minmax(180px, .8fr) auto;
+            grid-template-columns: minmax(0, 1.3fr) minmax(170px, .8fr) minmax(0, 1.2fr) minmax(120px, .6fr) auto;
             align-items: end;
             gap: 14px;
         }
@@ -6917,6 +7361,7 @@
 
 .profile-add-member-form {
             display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 12px;
             padding: 14px;
             border-radius: 14px;
@@ -6924,6 +7369,8 @@
         }
 
 .profile-add-member-form .field-label { display: grid; gap: 6px; }
+
+.profile-add-member-form .button-primary { grid-column: 1 / -1; }
 
 .profile-timeline {
             display: grid;
@@ -7189,6 +7636,8 @@
 
 .profile-create-submit .button-primary { width: 100%; }
 
+.profile-add-member-form { grid-template-columns: 1fr; }
+
 .profile-list-heading { align-items: flex-start; flex-direction: column; gap: 12px; }
 
 .profile-undo-button { width: 100%; }
@@ -7439,5 +7888,134 @@ body.dark-mode .report-column-option.is-disabled {
 
     .update-prompt-card {
         padding: 20px;
+    }
+}
+
+body.dark-mode .export-dialog-close,
+body.dark-mode .export-dialog-close:hover {
+    color: var(--ink);
+    background: var(--canvas);
+    border-color: var(--line);
+}
+
+body.export-dialog-open {
+    overflow: hidden;
+}
+
+body.dark-mode .export-dialog {
+    background: var(--paper);
+}
+
+body.dark-mode .export-preview-table th {
+    color: var(--ink);
+    background: #29352d;
+}
+
+body.dark-mode .export-preview-table td {
+    color: var(--muted);
+}
+
+body.dark-mode .export-preview-table th.is-disabled,
+body.dark-mode .export-preview-table td.is-disabled {
+    color: #78877c;
+    background: #202a23;
+}
+
+.export-section h3 {
+    font-family: inherit;
+}
+
+@media (max-width: 760px) {
+    .export-dialog-overlay {
+        align-items: end;
+        padding: 0;
+    }
+
+    .export-dialog {
+        width: 100%;
+        max-height: 96vh;
+        border-radius: 20px 20px 0 0;
+    }
+
+    .export-dialog-header,
+    .export-dialog-footer {
+        padding-inline: 18px;
+    }
+
+    .export-dialog-content {
+        padding-inline: 18px;
+    }
+
+    .export-date-controls {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+    }
+
+    .export-period-fields {
+        grid-column: 1;
+    }
+
+    .export-section-heading {
+        align-items: stretch;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    .export-sort-control {
+        width: 100%;
+    }
+
+    .export-filters .report-controls {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .export-dialog-footer {
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    .export-dialog-actions {
+        width: 100%;
+    }
+
+    .export-dialog-actions button {
+        flex: 1;
+    }
+}
+
+@media (max-width: 480px) {
+    .export-dialog-header {
+        padding-block: 13px;
+    }
+
+    .export-dialog-header h2 {
+        font-size: 18px;
+    }
+
+    .export-dialog-header p {
+        font-size: 11px;
+        line-height: 1.4;
+    }
+
+    .export-dialog-content {
+        padding-top: 12px;
+    }
+
+    .export-filters .report-controls {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .export-format-control {
+        gap: 9px;
+    }
+
+    .export-format-control .select-input {
+        width: 82px;
+        margin-left: auto;
+    }
+
+    .export-mode-tabs button {
+        padding-inline: 5px;
+        font-size: 11px;
     }
 }

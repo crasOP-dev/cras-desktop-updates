@@ -8,7 +8,7 @@ if errorlevel 1 exit /b 1
 python -m unittest -v
 if errorlevel 1 exit /b 1
 
-python -m PyInstaller --noconfirm --clean --onefile --windowed ^
+python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx ^
   --name CRAS-Desktop ^
   --icon "app-icon.ico" ^
   --collect-all webview ^

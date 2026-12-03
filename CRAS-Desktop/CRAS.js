@@ -124,6 +124,7 @@
             const STORAGE_RECORDS = "cras-ouro-preto-atendimentos-v1";
             const STORAGE_PROFILES = "cras-ouro-preto-perfis-familiares-v1";
             const STORAGE_PROFILE_INACTIVITY_YEARS = "cras-ouro-preto-prazo-inatividade-v1";
+            const PROFILE_ID_MIGRATION_VERSION = 1;
             const STORAGE_ROUTES = "cras-ouro-preto-encaminhamentos-v1";
             const STORAGE_PREFERENCES = "cras-ouro-preto-preferencias-v1";
             const STORAGE_ASSISTANTS = "cras-ouro-preto-assistentes-v1";
@@ -343,6 +344,7 @@
             let profileReminderTimer = null;
             let pendingProfileMember = null;
             let pendingDeathProfileId = null;
+            let pendingDeathMemberId = null;
             let pendingDeleteServiceId = null;
             let deleteConfirmTrigger = null;
             let pendingAutocompletePeople = [];
@@ -3403,13 +3405,9 @@
                     || nextInactivityYears < 3 || nextInactivityYears > 5) {
                     throw new Error("Os perfis familiares ou o prazo de inatividade retornados são inválidos.");
                 }
-                const numberedProfileSnapshot = renumberProfiles(
+                const normalizedProfileSnapshot = ensureProfilesForAppointments(
                     { ...rawProfileState, profiles: rawProfiles, ghosts: rawGhosts },
                     snapshot.appointments
-                );
-                const normalizedProfileSnapshot = ensureProfilesForAppointments(
-                    numberedProfileSnapshot.state,
-                    numberedProfileSnapshot.appointments
                 );
                 const nextProfileState = normalizedProfileSnapshot.state;
                 nextSettings[STORAGE_PROFILES] = nextProfileState;
@@ -3980,26 +3978,26 @@
             async function saveAppointmentAndPeople(records, nextPeople, nextProfileState) {
                 try {
                     const actorRole = activeUser?.role;
-                    const normalized = renumberProfiles(nextProfileState || profileState, records);
-                    stampSyncAuthority(STORAGE_RECORDS, normalized.appointments, actorRole);
-                    const persistedRecords = await protectTechnicalAnnotations(normalized.appointments);
-                    const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords, normalized.appointments);
+                    const stateToSave = nextProfileState || profileState;
+                    stampSyncAuthority(STORAGE_RECORDS, records, actorRole);
+                    const persistedRecords = await protectTechnicalAnnotations(records);
+                    const { recordsToWrite, idsToDelete } = getAppointmentWriteChanges(persistedRecords, records);
                     await database.transaction("rw", database.appointments, database.settings, async () => {
                         if (idsToDelete.length) await database.appointments.bulkDelete(idsToDelete);
                         if (recordsToWrite.length) await database.appointments.bulkPut(recordsToWrite);
                         await database.settings.bulkPut([
                             { key: STORAGE_PEOPLE, value: nextPeople },
-                            { key: STORAGE_PROFILES, value: normalized.state }
+                            { key: STORAGE_PROFILES, value: stateToSave }
                         ]);
                     });
-                    storageCache.set(STORAGE_RECORDS, normalized.appointments);
+                    storageCache.set(STORAGE_RECORDS, records);
                     storageCache.set(STORAGE_PEOPLE, nextPeople);
-                    storageCache.set(STORAGE_PROFILES, normalized.state);
+                    storageCache.set(STORAGE_PROFILES, stateToSave);
                     scheduleLocalSnapshotPersist(actorRole);
                     schedulePeerSync(actorRole);
                     syncPendingChanges = true;
                     updateSyncIndicator();
-                    return normalized;
+                    return { state: stateToSave, appointments: records };
                 } catch (error) {
                     console.error("Falha ao salvar atendimento e cadastro da pessoa.", error);
                     showToast("Não foi possível salvar o atendimento e o cadastro da pessoa neste dispositivo.");
@@ -4495,8 +4493,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             }
 
             function formattedAddress(record) {
-                const address = (record.endereco || "").trim();
-                const number = (record.numero || "").trim();
+                const address = String(record.endereco || "").trim();
+                const number = String(record.numero || "").trim();
                 return address && number ? `${address}, ${number}` : address || number;
             }
 
@@ -7216,78 +7214,206 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             }
 
             let customReportExport = null;
+            let exportMode = "period";
+
+            function renderExportColumnHeaders(selectedKeys = new Set(REPORT_COLUMNS.map(column => column.key))) {
+                document.getElementById("report-head").innerHTML =
+                    `<tr>${REPORT_COLUMNS.map(column =>
+                        `<th data-column="${column.key}">${escapeHtml(column.label)}</th>`).join("")}</tr>`
+                    + `<tr>${REPORT_COLUMNS.map(column =>
+                        `<th data-column="${column.key}"><label class="export-column-toggle">`
+                        + `<input type="checkbox" name="report-column" value="${column.key}" aria-label="Incluir ${escapeHtml(column.label)}"${selectedKeys.has(column.key) ? " checked" : ""}>`
+                        + `</label></th>`).join("")}</tr>`;
+            }
 
             function updateReportColumnOptions() {
-                document.querySelectorAll("input[name='report-column']").forEach(input => {
-                    input.closest(".report-column-option")
-                        ?.classList.toggle("is-disabled", !input.checked);
+                const checkedKeys = new Set(Array.from(
+                    document.querySelectorAll("input[name='report-column']:checked"),
+                    input => input.value
+                ));
+                document.querySelectorAll(".export-preview-table th[data-column]").forEach(cell => {
+                    cell.classList.toggle("is-disabled", !checkedKeys.has(cell.dataset.column));
+                });
+                document.querySelectorAll(".export-preview-table td[data-column]").forEach(cell => {
+                    cell.classList.toggle("is-disabled", !checkedKeys.has(cell.dataset.column));
                 });
             }
 
             function generateCustomReport() {
-                const dateFrom = document.getElementById("report-date-from");
-                const dateTo = document.getElementById("report-date-to");
+                const dateFromInput = document.getElementById("report-date-from");
+                const dateToInput = document.getElementById("report-date-to");
+                const dateSelect = document.getElementById("export-date");
+                const monthSelect = document.getElementById("export-month");
                 const assistant = document.getElementById("report-assistant").value;
                 const route = document.getElementById("report-route").value;
                 const nameQuery = normalizeSearchValue(document.getElementById("report-name").value);
                 const profileId = document.getElementById("report-profile-id").value;
                 const status = document.getElementById("report-status");
                 const reportResults = document.getElementById("report-results");
+                const reportBody = document.getElementById("report-body");
+                const reportEmpty = document.getElementById("report-empty");
                 customReportExport = null;
-                reportResults.hidden = true;
                 status.textContent = "";
+                const selectedKeys = new Set(Array.from(
+                    document.querySelectorAll("input[name='report-column']:checked"),
+                    input => input.value
+                ));
+                if (!document.getElementById("report-head").children.length) {
+                    REPORT_COLUMNS.forEach(column => selectedKeys.add(column.key));
+                }
+                renderExportColumnHeaders(selectedKeys);
+                reportResults.hidden = false;
                 const selectedColumns = Array.from(document.querySelectorAll("input[name='report-column']:checked"))
                     .map(input => REPORT_COLUMNS.find(column => column.key === input.value))
                     .filter(Boolean);
-
-                if (!dateFrom.reportValidity()) return;
-                if (!dateTo.reportValidity()) return;
-                if (dateFrom.value > dateTo.value) {
+                let dateFrom = "";
+                let dateTo = "";
+                if (exportMode === "date") {
+                    dateFrom = dateTo = dateSelect.value;
+                } else if (exportMode === "month") {
+                    const month = monthSelect.value;
+                    if (month) {
+                        const [year, monthNumber] = month.split("-").map(Number);
+                        const lastDay = new Date(year, monthNumber, 0).getDate();
+                        dateFrom = `${month}-01`;
+                        dateTo = `${month}-${String(lastDay).padStart(2, "0")}`;
+                    }
+                } else {
+                    dateFrom = dateFromInput.value;
+                    dateTo = dateToInput.value;
+                }
+                if (!dateFrom || !dateTo) {
+                    reportBody.innerHTML = "";
+                    reportEmpty.textContent = "Selecione uma data ou período para visualizar os atendimentos.";
+                    reportEmpty.hidden = false;
+                    document.getElementById("report-results-count").textContent = "";
+                    document.getElementById("export-confirm").disabled = true;
+                    return;
+                }
+                if (exportMode === "period" && (!dateFromInput.reportValidity() || !dateToInput.reportValidity())) {
+                    reportBody.innerHTML = "";
+                    reportEmpty.textContent = "Informe as duas datas para visualizar os atendimentos.";
+                    reportEmpty.hidden = false;
+                    document.getElementById("export-confirm").disabled = true;
+                    return;
+                }
+                if (dateFrom > dateTo) {
                     status.textContent = "A data inicial deve ser anterior ou igual à data final.";
-                    dateFrom.focus();
+                    dateFromInput.focus();
+                    reportBody.innerHTML = "";
+                    reportEmpty.textContent = "Corrija o período para visualizar os atendimentos.";
+                    reportEmpty.hidden = false;
+                    document.getElementById("export-confirm").disabled = true;
                     return;
                 }
                 if (!selectedColumns.length) {
                     status.textContent = "Selecione ao menos uma coluna para montar a tabela.";
-                    document.querySelector("input[name='report-column']").focus();
+                    reportBody.innerHTML = "";
+                    reportEmpty.textContent = "Marque ao menos uma coluna para ver a prévia.";
+                    reportEmpty.hidden = false;
+                    document.getElementById("export-confirm").disabled = true;
                     return;
                 }
 
                 const records = appointments.flatMap(getServiceRows)
                     .filter(record => {
                         const date = dateKey(record.createdAt);
-                        return date >= dateFrom.value && date <= dateTo.value
+                        return date >= dateFrom && date <= dateTo
                             && (!assistant || record.serviceMembers.some(member => member.name === assistant))
                             && (!route || record.encaminhamento === route)
                             && (!nameQuery || normalizeSearchValue(record.nome).includes(nameQuery))
                             && (!profileId || String(record.profileId || "") === profileId);
                     })
-                    .sort((left, right) => new Date(left.createdAt) - new Date(right.createdAt));
-                const reportHead = document.getElementById("report-head");
-                const reportBody = document.getElementById("report-body");
-                const reportEmpty = document.getElementById("report-empty");
+                    .sort((left, right) => {
+                        const sort = document.getElementById("report-sort").value;
+                        if (sort === "name-asc") {
+                            return String(left.nome || "").localeCompare(String(right.nome || ""), "pt-BR");
+                        }
+                        const direction = sort === "date-desc" ? -1 : 1;
+                        return direction * (new Date(left.createdAt) - new Date(right.createdAt));
+                    });
                 const dateFormatter = new Intl.DateTimeFormat("pt-BR");
-                const fromLabel = dateFormatter.format(new Date(`${dateFrom.value}T12:00:00`));
-                const toLabel = dateFormatter.format(new Date(`${dateTo.value}T12:00:00`));
-
-                reportHead.innerHTML = `<tr>${selectedColumns.map(column => `<th>${escapeHtml(column.label)}</th>`).join("")}</tr>`;
-                reportBody.innerHTML = records.map(record => `<tr>${selectedColumns.map(column =>
-                    `<td>${escapeHtml(column.value(record))}</td>`).join("")}</tr>`).join("");
+                const fromLabel = dateFormatter.format(new Date(`${dateFrom}T12:00:00`));
+                const toLabel = dateFormatter.format(new Date(`${dateTo}T12:00:00`));
+                reportBody.innerHTML = records.slice(0, 5).map(record => `<tr>${REPORT_COLUMNS.map(column =>
+                    `<td data-column="${column.key}">${selectedKeys.has(column.key)
+                        ? escapeHtml(column.value(record)) : "—"}</td>`).join("")}</tr>`).join("");
                 document.getElementById("report-results-count").textContent =
                     `${records.length} ${records.length === 1 ? "atendimento" : "atendimentos"} · ${fromLabel} a ${toLabel}`
                     + `${assistant ? ` · ${assistant}` : ""}${route ? ` · ${displayRouteName(route)}` : ""}`
                     + `${nameQuery ? ` · ${document.getElementById("report-name").value.trim()}` : ""}`
                     + `${profileId ? ` · Perfil #${profileId}` : ""}`;
+                reportEmpty.textContent = "Nenhum atendimento encontrado para os critérios escolhidos.";
                 reportEmpty.hidden = records.length > 0;
                 reportResults.hidden = false;
                 customReportExport = {
                     records,
                     columns: selectedColumns,
-                    dateFrom: dateFrom.value,
-                    dateTo: dateTo.value
+                    dateFrom,
+                    dateTo,
+                    periodLabel: `${fromLabel} a ${toLabel}`,
+                    suffix: `${dateFrom}-a-${dateTo}`
                 };
-                status.textContent = "Tabela atualizada.";
-                reportResults.scrollIntoView({ behavior: "smooth", block: "start" });
+                document.getElementById("export-confirm").disabled = !records.length;
+                updateReportColumnOptions();
+            }
+
+            function setExportMode(mode) {
+                exportMode = mode;
+                document.querySelectorAll("[data-export-mode]").forEach(button => {
+                    button.setAttribute("aria-pressed", String(button.dataset.exportMode === mode));
+                });
+                document.querySelectorAll("[data-export-mode-panel]").forEach(panel => {
+                    panel.hidden = panel.dataset.exportModePanel !== mode;
+                });
+                generateCustomReport();
+            }
+
+            function closeExportDialog() {
+                document.getElementById("export-menu").hidden = true;
+                document.getElementById("export-toggle").setAttribute("aria-expanded", "false");
+                document.body.classList.remove("export-dialog-open");
+                document.getElementById("export-toggle").focus();
+            }
+
+            function openExportDialog() {
+                const exportMenu = document.getElementById("export-menu");
+                const exportToggle = document.getElementById("export-toggle");
+                updateExportDates();
+                if (!document.getElementById("report-date-from").value && document.getElementById("export-date").value) {
+                    document.getElementById("report-date-from").value = document.getElementById("export-date").value;
+                    document.getElementById("report-date-to").value = document.getElementById("export-date").value;
+                }
+                exportMenu.hidden = false;
+                exportToggle.setAttribute("aria-expanded", "true");
+                document.body.classList.add("export-dialog-open");
+                setExportMode(exportMode);
+                document.getElementById("export-close").focus();
+            }
+
+            function updateExportFormatLabel() {
+                const format = document.getElementById("export-format").value;
+                document.getElementById("export-format-label").textContent = `.${format}`;
+                document.getElementById("export-confirm").innerHTML =
+                    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">`
+                    + `<path d="M12 3v12m0 0 4-4m-4 4-4-4M5 17v3h14v-3" /></svg>Exportar para .${format}`;
+            }
+
+            function confirmSpreadsheetExport() {
+                if (!customReportExport) return;
+                const { records, periodLabel, suffix, columns } = customReportExport;
+                if (!records.length) {
+                    showToast("Não há atendimentos para exportar.");
+                    return;
+                }
+                const format = document.getElementById("export-format").value;
+                if (format === "csv") {
+                    exportCustomReportToCsv();
+                } else if (format === "ods") {
+                    exportCustomReportToOds();
+                } else {
+                    exportSpreadsheet(records, periodLabel, suffix, columns, true);
+                }
             }
 
             function crc32(bytes) {
@@ -7407,6 +7533,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     link.click();
                     link.remove();
                     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    closeExportDialog();
                     showToast(`${customReportExport.records.length} ${customReportExport.records.length === 1
                         ? "atendimento exportado" : "atendimentos exportados"} para .ods.`);
                 } catch (error) {
@@ -7419,13 +7546,14 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 if (!customReportExport) return;
                 try {
                     downloadCsv(
-                        `atendimentos-${customReportExport.dateFrom}-a-${customReportExport.dateTo}.csv`,
+                        `atendimentos-${customReportExport.suffix}.csv`,
                         [
                             customReportExport.columns.map(column => column.label),
                             ...customReportExport.records.map(record =>
                                 customReportExport.columns.map(column => column.value(record)))
                         ]
                     );
+                    closeExportDialog();
                     showToast(`${customReportExport.records.length} ${customReportExport.records.length === 1
                         ? "atendimento exportado" : "atendimentos exportados"} para .csv.`);
                 } catch (error) {
@@ -7501,11 +7629,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     ? months.map(month => `<option value="${month}">${new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(`${month}-01T12:00:00`))}</option>`).join("")
                     : `<option value="">Nenhum mês disponível</option>`;
                 if (months.includes(previousMonth)) monthSelect.value = previousMonth;
-                document.getElementById("export-latest").textContent = dates.length ? `Exportar último dia · ${new Intl.DateTimeFormat("pt-BR").format(new Date(`${dates[0]}T12:00:00`))}` : "Exportar último dia (sem registros)";
-                document.getElementById("export-latest").disabled = !dates.length;
-                document.getElementById("export-selected").disabled = !dates.length;
-                document.getElementById("export-month-selected").disabled = !months.length;
-                document.getElementById("export-all").disabled = !dates.length;
             }
 
             function cloneProfileValue(value) {
@@ -7620,6 +7743,18 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 );
             }
 
+            function findDeathGhost(person, state = profileState) {
+                const cpf = String(person.cpf || "").replace(/\D/g, "");
+                if (!cpf) return null;
+                return state.ghosts.find(ghost => ghost.deathReported === true
+                    && String(ghost.cpf || "").replace(/\D/g, "") === cpf) || null;
+            }
+
+            function findInactiveGhost(person, state = profileState) {
+                return state.ghosts.find(ghost => ghost.deathReported !== true
+                    && sameProfilePerson(person, ghost)) || null;
+            }
+
             function profileAppointments(profile) {
                 return getProfileAppointmentIndex().appointmentsByProfile.get(String(profile.id)) || [];
             }
@@ -7664,8 +7799,9 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     [...appointmentIndex.appointmentsByProfile.values()]
                         .reduce((total, records) => total + records.length, 0)
                 );
-                document.getElementById("profile-ghost-count").textContent = String(profileState.ghosts.length);
-                document.getElementById("profile-ghost-section-count").textContent = String(profileState.ghosts.length);
+                const visibleGhosts = profileState.ghosts.filter(person => person.deathReported !== true);
+                document.getElementById("profile-ghost-count").textContent = String(visibleGhosts.length);
+                document.getElementById("profile-ghost-section-count").textContent = String(visibleGhosts.length);
                 const list = document.getElementById("profile-list");
                 list.innerHTML = filtered.map(profile => {
                     const members = Array.isArray(profile.members) ? profile.members : [];
@@ -7682,15 +7818,19 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                             ${members.map(member => `<div class="profile-member-row">
                                 <div><strong>${escapeHtml(member.name)}</strong>${member.id === responsible?.id ? ` <span class="badge-status-pill badge-online">Responsável</span>` : ""}
                                     ${member.cpf ? `<p class="queue-meta">CPF ${escapeHtml(formatCpf(member.cpf))}</p>` : ""}
+                                    ${formattedAddress(member) ? `<p class="queue-meta">Endereço ${escapeHtml(formattedAddress(member))}</p>` : ""}
                                 </div><div class="profile-member-actions">
                                     ${member.id !== responsible?.id ? `<button class="button-secondary" type="button" data-profile-responsible="${escapeHtml(profile.id)}" data-member-id="${escapeHtml(member.id)}">Tornar responsável</button>` : ""}
                                     <button class="button-secondary" type="button" data-profile-remove-member="${escapeHtml(profile.id)}" data-member-id="${escapeHtml(member.id)}">Remover integrante</button>
+                                    <button class="button-secondary" type="button" data-profile-death="${escapeHtml(profile.id)}" data-member-id="${escapeHtml(member.id)}">Registrar óbito</button>
                                 </div></div>`).join("")}
                         </div>
                         <details><summary>Adicionar integrante à família</summary>
                             <form class="profile-add-member-form" data-profile-add-form="${escapeHtml(profile.id)}">
-                                <label class="field-label">Nome<input class="text-input" name="name" maxlength="160" required autocomplete="name"></label>
-                                <label class="field-label">CPF (opcional)<input class="text-input" name="cpf" maxlength="14" inputmode="numeric"></label>
+                                <label class="field-label">Nome <span class="required">*</span><input class="text-input" name="name" maxlength="160" required autocomplete="name"></label>
+                                <label class="field-label">CPF <span class="required">*</span><input class="text-input" name="cpf" maxlength="14" minlength="14" pattern="[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}" title="Digite os 11 números do CPF." inputmode="numeric" required></label>
+                                <label class="field-label">Endereço <span class="optional-label">opcional</span><input class="text-input" name="address" maxlength="240" autocomplete="address-line1" placeholder="Rua, bairro e complemento"></label>
+                                <label class="field-label">Número <span class="optional-label">opcional</span><input class="text-input" name="number" maxlength="40" placeholder="Ex.: 12, s/n, fundos"></label>
                                 <button class="button-primary" type="submit">Adicionar ao Perfil #${escapeHtml(profile.id)}</button>
                             </form>
                         </details>
@@ -7698,16 +7838,13 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                             <summary>Atendimentos e linha do tempo (${timelineCount})</summary>
                             <div class="profile-timeline" data-profile-timeline-content></div>
                         </details>
-                        <div class="profile-actions">
-                            <button class="button-secondary" type="button" data-profile-death="${escapeHtml(profile.id)}">Registrar óbito do responsável</button>
-                        </div>
                     </article>`;
                 }).join("");
                 document.getElementById("profile-empty-state").hidden = filtered.length > 0;
                 document.getElementById("profile-empty-state").textContent = profileState.profiles.length
                     ? "Nenhum perfil corresponde à pesquisa." : "Ainda não há perfis. Use o formulário acima para criar o primeiro.";
-                document.getElementById("ghost-profile-list").innerHTML = profileState.ghosts.length
-                    ? profileState.ghosts.map(person => {
+                document.getElementById("ghost-profile-list").innerHTML = visibleGhosts.length
+                    ? visibleGhosts.map(person => {
                         const records = appointmentsForPerson(person);
                         return `<article class="profile-card">
                             <div class="profile-card-heading"><div><p class="eyebrow">Histórico preservado</p><h2>${escapeHtml(person.name)}</h2></div>
@@ -7863,7 +8000,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const oldIdCounts = new Map();
                 const oldProfileByKey = new Map();
                 const usedSyncIds = new Set();
-                const usedProfileIds = new Set();
                 sorted.forEach(profile => oldIdCounts.set(
                     String(profile.id), (oldIdCounts.get(String(profile.id)) || 0) + 1
                 ));
@@ -7875,20 +8011,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         ? profile.syncId : createUserId();
                     while (usedSyncIds.has(syncId)) syncId = createUserId();
                     usedSyncIds.add(syncId);
-                    const number = Number(profile.id);
-                    const id = /^\d+$/.test(String(profile.id))
-                        && Number.isSafeInteger(number) && number > 0 && !usedProfileIds.has(number)
-                        ? number : null;
-                    if (id !== null) usedProfileIds.add(id);
-                    return { ...profile, id: id === null ? "" : String(id), syncId };
+                    return { ...profile, id: "", syncId };
                 });
                 profiles.forEach((profile, index) => {
-                    if (!profile.id) {
-                        let number = 1;
-                        while (usedProfileIds.has(number)) number += 1;
-                        profile.id = String(number);
-                        usedProfileIds.add(number);
-                    }
+                    profile.id = String(index + 1);
                     const oldProfile = sorted[index];
                     if (oldIdCounts.get(String(oldProfile.id)) === 1) {
                         idMap.set(String(oldProfile.id), profile.id);
@@ -7916,15 +8042,62 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     delete unlinked.profileKey;
                     return unlinked;
                 });
+                const ghosts = (Array.isArray(state.ghosts) ? state.ghosts : []).map(ghost => {
+                    const profileId = idMap.get(String(ghost.formerProfileId || ""));
+                    return profileId ? { ...ghost, formerProfileId: profileId } : ghost;
+                });
                 return {
-                    state: { ...state, profiles },
+                    state: {
+                        ...state,
+                        profiles,
+                        ghosts,
+                        profileIdMigrationVersion: PROFILE_ID_MIGRATION_VERSION,
+                        nextProfileId: profiles.length + 1
+                    },
                     appointments: nextAppointments,
                     idMap,
                     profileKeyMap
                 };
             }
 
+            function normalizeProfileIdState(state) {
+                const highestKnownProfileId = state.profiles.map(profile => profile.id).reduce((highest, value) => {
+                    const id = Number(value);
+                    return Number.isSafeInteger(id) && id > highest ? id : highest;
+                }, 0);
+                const storedNextId = Number(state.nextProfileId);
+                const nextProfileId = Number.isSafeInteger(storedNextId) && storedNextId > highestKnownProfileId
+                    ? storedNextId
+                    : highestKnownProfileId + 1;
+                if (!Number.isSafeInteger(nextProfileId)) {
+                    throw new Error("Não há mais números seguros disponíveis para novos perfis familiares.");
+                }
+                return {
+                    ...state,
+                    profileIdMigrationVersion: PROFILE_ID_MIGRATION_VERSION,
+                    nextProfileId
+                };
+            }
+
+            function allocateProfileId(state) {
+                const normalizedState = normalizeProfileIdState(state);
+                const id = normalizedState.nextProfileId;
+                if (!Number.isSafeInteger(id + 1)) {
+                    throw new Error("Não há mais números seguros disponíveis para novos perfis familiares.");
+                }
+                return {
+                    id: String(id),
+                    state: { ...normalizedState, nextProfileId: id + 1 }
+                };
+            }
+
             function ensureProfilesForAppointments(state, records) {
+                if (state.profileIdMigrationVersion !== PROFILE_ID_MIGRATION_VERSION) {
+                    const migrated = renumberProfiles(state, records);
+                    state = migrated.state;
+                    records = migrated.appointments;
+                }
+                state = normalizeProfileIdState(state);
                 let nextState = {
                     ...state,
                     profiles: state.profiles.map(profile => ({
@@ -7942,6 +8115,30 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     const memberName = name || "Atendimento sem identificação";
                     const hasIdentity = Boolean(name || cpf);
                     const memberships = findProfileMemberships(record, nextState);
+                    const ghost = !memberships.length
+                        ? findDeathGhost(record, nextState)
+                            || nextState.ghosts.find(person => sameProfilePerson(record, person))
+                        : null;
+                    if (ghost) {
+                        const recordTime = Date.parse(record.createdAt || "");
+                        const ghostTime = Date.parse(ghost.ghostedAt || "");
+                        const isNewAttendance = ghost.deathReported !== true
+                            && Number.isFinite(recordTime)
+                            && Number.isFinite(ghostTime)
+                            && recordTime > ghostTime;
+                        if (!isNewAttendance) {
+                            const unlinked = { ...record };
+                            delete unlinked.profileId;
+                            delete unlinked.profileKey;
+                            updatedRecords.set(record.id, unlinked);
+                            continue;
+                        }
+                        nextState = {
+                            ...nextState,
+                            ghosts: nextState.ghosts.filter(person =>
+                                person.deathReported === true || !sameProfilePerson(record, person))
+                        };
+                    }
                     const referencedProfile = nextState.profiles.find(profile =>
                         profile.syncId === record.profileKey || profile.id === record.profileId);
                     let profile = memberships.find(item => item.profile.id === referencedProfile?.id)?.profile
@@ -7949,16 +8146,19 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     if (!profile && referencedProfile) {
                         profile = referencedProfile;
                         if (hasIdentity || !profile.members.length) {
-                            profile.members.push(createProfileMember(memberName, cpf));
+                            profile.members.push(createProfileMember(
+                                memberName, cpf, record.endereco, record.numero
+                            ));
                         }
                         if (!profile.responsibleMemberId && profile.members.length) {
                             profile.responsibleMemberId = profile.members[0].id;
                         }
                     }
                     if (!profile) {
-                        const member = createProfileMember(memberName, cpf);
-                        const id = `new-${createUserId()}`;
-                        profile = makeProfile(member, id);
+                        const member = createProfileMember(memberName, cpf, record.endereco, record.numero);
+                        const allocation = allocateProfileId(nextState);
+                        nextState = allocation.state;
+                        profile = makeProfile(member, allocation.id);
                         nextState = { ...nextState, profiles: [...nextState.profiles, profile] };
                     }
                     updatedRecords.set(record.id, {
@@ -7968,13 +8168,15 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     });
                 }
                 const linkedRecords = records.map(record => updatedRecords.get(record.id) || record);
-                return renumberProfiles(nextState, linkedRecords);
+                return { state: nextState, appointments: linkedRecords };
             }
 
             async function saveProfileMutation(nextState, nextAppointments, undoable = true) {
                 const previousState = cloneProfileValue(profileState);
                 const previousAppointments = cloneProfileValue(appointments);
-                const normalized = renumberProfiles(nextState, nextAppointments);
+                const normalized = nextState.profileIdMigrationVersion === PROFILE_ID_MIGRATION_VERSION
+                    ? { state: normalizeProfileIdState(nextState), appointments: nextAppointments }
+                    : renumberProfiles(nextState, nextAppointments);
                 try {
                     stampSyncAuthority(STORAGE_RECORDS, normalized.appointments, activeUser?.role);
                     const changes = getAppointmentWriteChanges(normalized.appointments);
@@ -8008,16 +8210,43 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 showToast("A última alteração de perfil foi desfeita.");
             }
 
-            function createProfileMember(name, cpf) {
+            function normalizeProfileAddressPart(value) {
+                return capitalizeInitialLetters(String(value || "").trim().replace(/\s+/g, " "));
+            }
+
+            function withProfileAddress(member, address, number) {
+                const normalizedAddress = normalizeProfileAddressPart(address);
+                const normalizedNumber = normalizeProfileAddressPart(number);
+                return {
+                    ...member,
+                    ...(normalizedAddress ? { endereco: normalizedAddress } : {}),
+                    ...(normalizedNumber ? { numero: normalizedNumber } : {})
+                };
+            }
+
+            function createProfileMember(name, cpf, address = "", number = "") {
                 return {
                     id: createUserId(),
-                    name: name.trim().replace(/\s+/g, " "),
+                    name: capitalizeInitialLetters(name.trim().replace(/\s+/g, " ")),
                     cpf: String(cpf || "").replace(/\D/g, ""),
+                    endereco: normalizeProfileAddressPart(address),
+                    numero: normalizeProfileAddressPart(number),
                     addedAt: new Date().toISOString()
                 };
             }
 
-            function makeProfile(member, id = String(profileState.profiles.length + 1)) {
+            function restoreInactiveProfileMember(ghost, name, cpf, address = "", number = "") {
+                return {
+                    id: ghost.id,
+                    name: capitalizeInitialLetters(name.trim().replace(/\s+/g, " ")),
+                    cpf: String(cpf || "").replace(/\D/g, ""),
+                    endereco: normalizeProfileAddressPart(address || ghost.endereco),
+                    numero: normalizeProfileAddressPart(number || ghost.numero),
+                    addedAt: ghost.addedAt || ghost.ghostedAt || new Date().toISOString()
+                };
+            }
+
+            function makeProfile(member, id) {
                 return {
                     id,
                     syncId: createUserId(),
@@ -8028,7 +8257,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 };
             }
 
-            function updateMemberAppointments(records, member, profileId, previousProfileId) {
+            function updateMemberAppointments(records, member, profileId, previousProfileId, profileKey = "") {
                 return records.map(record => {
                     if (!sameProfilePerson(record, member)
                         || previousProfileId && String(record.profileId || "") !== String(previousProfileId)) {
@@ -8037,10 +8266,27 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     if (!profileId) {
                         const unlinked = { ...record };
                         delete unlinked.profileId;
+                        delete unlinked.profileKey;
                         return unlinked;
                     }
-                    return { ...record, profileId: String(profileId) };
+                    return {
+                        ...record,
+                        profileId: String(profileId),
+                        ...(profileKey ? { profileKey: String(profileKey) } : {})
+                    };
                 });
+            }
+
+            function removeProfileMember(profile, memberId) {
+                const members = profile.members.filter(member => member.id !== memberId);
+                const responsibleStillExists = members.some(member => member.id === profile.responsibleMemberId);
+                return {
+                    ...profile,
+                    members,
+                    responsibleMemberId: responsibleStillExists
+                        ? profile.responsibleMemberId
+                        : members[0]?.id || ""
+                };
             }
 
             function openProfileMemberDialog(profileId, memberId) {
@@ -8077,11 +8323,22 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 select.disabled = matches.length === 0;
             }
 
-            async function addMemberToProfile(profileId, name, cpf, linkedAppointmentId = "") {
-                const cleanName = name.trim().replace(/\s+/g, " ");
+            async function addMemberToProfile(
+                profileId, name, cpf, linkedAppointmentId = "", address = "", number = "", requireCpf = false
+            ) {
+                const cleanName = capitalizeInitialLetters(name.trim().replace(/\s+/g, " "));
                 const cleanCpf = String(cpf || "").replace(/\D/g, "");
-                if (!cleanName || cleanName.length > 160 || (cleanCpf && cleanCpf.length !== 11)) {
-                    showToast("Informe um nome válido e, se preenchido, um CPF com 11 números.");
+                const linkedAppointment = linkedAppointmentId
+                    ? appointments.find(item => item.id === linkedAppointmentId)
+                    : null;
+                const cleanAddress = normalizeProfileAddressPart(address || linkedAppointment?.endereco);
+                const cleanNumber = normalizeProfileAddressPart(number || linkedAppointment?.numero);
+                if (!cleanName || cleanName.length > 160
+                    || (cleanCpf && cleanCpf.length !== 11)
+                    || (requireCpf && cleanCpf.length !== 11)) {
+                    showToast(requireCpf
+                        ? "Informe um nome válido e um CPF com 11 números."
+                        : "Informe um nome válido e, se preenchido, um CPF com 11 números.");
                     return false;
                 }
                 const profile = profileState.profiles.find(item => item.id === profileId);
@@ -8100,19 +8357,32 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     return false;
                 }
                 const existing = matches[0];
-                if (existing && !window.confirm(
-                    `${existing.member.name} já consta no Perfil #${existing.profile.id}. Deseja transferir para o Perfil #${profileId}?`
-                )) return false;
-                const ghostMatches = profileState.ghosts.filter(item => sameProfilePerson(person, item));
+                if (existing) {
+                    const sourceWillRemain = existing.profile.members.length > 1;
+                    const message = sourceWillRemain
+                        ? `${existing.member.name} já consta no Perfil #${existing.profile.id}. Deseja transferir para o Perfil #${profileId}? O perfil antigo será mantido com os demais integrantes.`
+                        : `${existing.member.name} já consta no Perfil #${existing.profile.id}. Deseja transferir para o Perfil #${profileId}? Como ela é a única integrante, o perfil antigo vazio será removido.`;
+                    if (!window.confirm(message)) return false;
+                }
+                const deathMatch = Boolean(findDeathGhost(person));
+                if (deathMatch) {
+                    showToast("Este CPF tem óbito registrado e não pode ser reativado como integrante de perfil.");
+                    return false;
+                }
+                const ghostMatches = profileState.ghosts.filter(item =>
+                    item.deathReported !== true && sameProfilePerson(person, item));
                 if (!existing && ghostMatches.length && !window.confirm(
                     `${cleanName} consta como registro fantasma. Deseja reativar e incluir no Perfil #${profileId}?`
                 )) return false;
-                const member = existing?.member || ghostMatches[0]
-                    || createProfileMember(cleanName, cleanCpf);
+                const member = existing
+                    ? withProfileAddress(existing.member, cleanAddress, cleanNumber)
+                    : ghostMatches[0]
+                        ? restoreInactiveProfileMember(ghostMatches[0], cleanName, cleanCpf, cleanAddress, cleanNumber)
+                        : createProfileMember(cleanName, cleanCpf, cleanAddress, cleanNumber);
                 let nextProfiles = profileState.profiles.map(item => ({ ...item, members: [...item.members] }));
                 if (existing) {
                     nextProfiles = nextProfiles.map(item => item.id === existing.profile.id
-                        ? { ...item, members: item.members.filter(personItem => personItem.id !== existing.member.id) }
+                        ? removeProfileMember(item, existing.member.id)
                         : item).filter(item => item.members.length);
                 }
                 nextProfiles = nextProfiles.map(item => item.id === profileId
@@ -8123,27 +8393,37 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                             ? member.id : item.responsibleMemberId || item.members[0].id
                     }
                     : item);
-                const nextGhosts = profileState.ghosts.filter(item => !sameProfilePerson(person, item));
+                const nextGhosts = profileState.ghosts.filter(item =>
+                    item.deathReported === true || !sameProfilePerson(person, item));
                 const nextState = { ...profileState, profiles: nextProfiles, ghosts: nextGhosts };
                 let nextAppointments = appointments;
                 if (existing) {
                     nextAppointments = updateMemberAppointments(
-                        nextAppointments, existing.member, profileId, existing.profile.id
+                        nextAppointments, existing.member, profileId, existing.profile.id, profile.syncId
+                    );
+                } else if (ghostMatches.length) {
+                    nextAppointments = updateMemberAppointments(
+                        nextAppointments, ghostMatches[0], profileId, undefined, profile.syncId
                     );
                 }
                 if (linkedAppointmentId) {
                     nextAppointments = nextAppointments.map(item => item.id === linkedAppointmentId
-                        ? { ...item, profileId }
+                        ? { ...item, profileId, profileKey: profile.syncId }
                         : item);
                 }
                 return saveProfileMutation(nextState, nextAppointments);
             }
 
-            async function createFamilyProfile(name, cpf, linkedAppointmentId = "") {
-                const cleanName = name.trim().replace(/\s+/g, " ");
+            async function createFamilyProfile(name, cpf, linkedAppointmentId = "", address = "", number = "") {
+                const cleanName = capitalizeInitialLetters(name.trim().replace(/\s+/g, " "));
                 const cleanCpf = String(cpf || "").replace(/\D/g, "");
-                if (!cleanName || cleanName.length > 160 || (cleanCpf && cleanCpf.length !== 11)) {
-                    showToast("Informe um nome válido e, se preenchido, um CPF com 11 números.");
+                const linkedAppointment = linkedAppointmentId
+                    ? appointments.find(item => item.id === linkedAppointmentId)
+                    : null;
+                const cleanAddress = normalizeProfileAddressPart(address || linkedAppointment?.endereco);
+                const cleanNumber = normalizeProfileAddressPart(number || linkedAppointment?.numero);
+                if (!cleanName || cleanName.length > 160 || cleanCpf.length !== 11) {
+                    showToast("Informe um nome válido e um CPF com 11 números.");
                     return false;
                 }
                 const identity = { name: cleanName, cpf: cleanCpf };
@@ -8153,37 +8433,56 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     return false;
                 }
                 const existing = matches[0];
-                if (existing && !window.confirm(
-                    `${cleanName} já consta no Perfil #${existing.profile.id}. Deseja transferi-la para um novo perfil?`
-                )) return false;
-                const ghostMatches = profileState.ghosts.filter(item => sameProfilePerson(identity, item));
+                if (existing) {
+                    const sourceWillRemain = existing.profile.members.length > 1;
+                    const message = sourceWillRemain
+                        ? `${cleanName} já consta no Perfil #${existing.profile.id}. Deseja transferir esta pessoa para um novo perfil? O perfil antigo será mantido com os demais integrantes.`
+                        : `${cleanName} já consta no Perfil #${existing.profile.id}. Deseja transferir esta pessoa para um novo perfil? Como é a única integrante, o perfil antigo vazio será removido.`;
+                    if (!window.confirm(message)) return false;
+                }
+                const deathMatch = Boolean(findDeathGhost(identity));
+                if (deathMatch) {
+                    showToast("Este CPF tem óbito registrado e não pode ser reativado como integrante de perfil.");
+                    return false;
+                }
+                const ghostMatches = profileState.ghosts.filter(item =>
+                    item.deathReported !== true && sameProfilePerson(identity, item));
                 if (!existing && ghostMatches.length && !window.confirm(
-                    `${cleanName} consta como registro fantasma. Deseja reativá-la em um novo perfil?`
+                    `${cleanName} consta como registro fantasma. Deseja reativar esta pessoa em um novo perfil?`
                 )) return false;
-                const member = existing?.member || ghostMatches[0]
-                    || createProfileMember(cleanName, cleanCpf);
-                const newId = `new-${createUserId()}`;
+                const member = existing
+                    ? withProfileAddress(existing.member, cleanAddress, cleanNumber)
+                    : ghostMatches[0]
+                        ? restoreInactiveProfileMember(ghostMatches[0], cleanName, cleanCpf, cleanAddress, cleanNumber)
+                        : createProfileMember(cleanName, cleanCpf, cleanAddress, cleanNumber);
                 let nextProfiles = profileState.profiles.map(item => ({ ...item, members: [...item.members] }));
                 if (existing) {
                     nextProfiles = nextProfiles.map(item => item.id === existing.profile.id
-                        ? { ...item, members: item.members.filter(personItem => personItem.id !== existing.member.id) }
+                        ? removeProfileMember(item, existing.member.id)
                         : item).filter(item => item.members.length);
                 }
-                nextProfiles.push(makeProfile(member, newId));
+                const allocation = allocateProfileId({ ...profileState, profiles: nextProfiles });
+                const newId = allocation.id;
+                const newProfile = makeProfile(member, newId);
                 const nextState = {
-                    ...profileState,
-                    profiles: nextProfiles,
-                    ghosts: profileState.ghosts.filter(item => !sameProfilePerson(identity, item))
+                    ...allocation.state,
+                    profiles: [...allocation.state.profiles, newProfile],
+                    ghosts: allocation.state.ghosts.filter(item =>
+                        item.deathReported === true || !sameProfilePerson(identity, item))
                 };
                 let nextAppointments = appointments;
                 if (existing) {
                     nextAppointments = updateMemberAppointments(
-                        nextAppointments, existing.member, newId, existing.profile.id
+                        nextAppointments, existing.member, newId, existing.profile.id, newProfile.syncId
+                    );
+                } else if (ghostMatches.length) {
+                    nextAppointments = updateMemberAppointments(
+                        nextAppointments, ghostMatches[0], newId, undefined, newProfile.syncId
                     );
                 }
                 if (linkedAppointmentId) {
                     nextAppointments = nextAppointments.map(item => item.id === linkedAppointmentId
-                        ? { ...item, profileId: newId }
+                        ? { ...item, profileId: newId, profileKey: newProfile.syncId }
                         : item);
                 }
                 return saveProfileMutation(nextState, nextAppointments);
@@ -8199,6 +8498,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 let nextGhosts = [...profileState.ghosts];
                 let nextAppointments = appointments;
                 let destinationId = "";
+                let nextProfileCounter = profileState.nextProfileId;
                 if (action === "transfer") {
                     destinationId = document.getElementById("profile-transfer-target-select").value;
                     const destination = nextProfiles.find(item => item.id === destinationId);
@@ -8213,16 +8513,23 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         return;
                     }
                     nextProfiles = nextProfiles.map(item => item.id === destinationId
-                        ? { ...item, members: [...item.members, member] }
+                        ? {
+                            ...item,
+                            members: [...item.members, member],
+                            responsibleMemberId: item.responsibleMemberId || item.members[0]?.id || member.id
+                        }
                         : item);
                     nextAppointments = updateMemberAppointments(
-                        nextAppointments, member, destinationId, source.id
+                        nextAppointments, member, destinationId, source.id, destination.syncId
                     );
                 } else if (action === "new-profile") {
-                    destinationId = `new-${createUserId()}`;
-                    nextProfiles.push(makeProfile(member, destinationId));
+                    const allocation = allocateProfileId({ ...profileState, profiles: nextProfiles });
+                    destinationId = allocation.id;
+                    nextProfileCounter = allocation.state.nextProfileId;
+                    const destination = makeProfile(member, destinationId);
+                    nextProfiles.push(destination);
                     nextAppointments = updateMemberAppointments(
-                        nextAppointments, member, destinationId, source.id
+                        nextAppointments, member, destinationId, source.id, destination.syncId
                     );
                 } else if (action === "ghost") {
                     nextGhosts.push({
@@ -8239,41 +8546,43 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     return;
                 }
                 nextProfiles = nextProfiles.map(item => item.id === source.id
-                    ? {
-                        ...item,
-                        members: item.members.filter(personItem => personItem.id !== member.id),
-                        responsibleMemberId: item.responsibleMemberId === member.id
-                            ? item.members.find(personItem => personItem.id !== member.id)?.id || ""
-                            : item.responsibleMemberId
-                    }
+                    ? removeProfileMember(item, member.id)
                     : item).filter(item => item.members.length);
-                if (!await saveProfileMutation({ ...profileState, profiles: nextProfiles, ghosts: nextGhosts }, nextAppointments)) {
+                if (!await saveProfileMutation({
+                    ...profileState,
+                    nextProfileId: nextProfileCounter,
+                    profiles: nextProfiles,
+                    ghosts: nextGhosts
+                }, nextAppointments)) {
                     return;
                 }
                 pendingProfileMember = null;
                 document.getElementById("profile-member-dialog-overlay").hidden = true;
             }
 
-            async function recordProfileDeath(profileId) {
+            async function recordProfileDeath(profileId, memberId) {
                 const profile = profileState.profiles.find(item => item.id === profileId);
                 if (!profile) return false;
                 const members = Array.isArray(profile.members) ? profile.members : [];
-                const ghosts = members.map(member => ({
-                    ...member,
+                const deceased = members.find(member => member.id === memberId);
+                if (!deceased) return false;
+                const ghost = {
+                    ...deceased,
                     formerProfileId: profile.id,
                     ghostedAt: new Date().toISOString(),
                     deathReported: true
-                }));
-                const nextAppointments = appointments.map(record => {
-                    if (record.profileId !== profile.id) return record;
-                    const unlinked = { ...record };
-                    delete unlinked.profileId;
-                    return unlinked;
-                });
+                };
+                const nextProfiles = profileState.profiles.map(item => item.id === profile.id
+                    ? removeProfileMember(item, deceased.id)
+                    : item).filter(item => item.members.length);
+                const nextAppointments = updateMemberAppointments(appointments, deceased, "", profile.id);
                 return saveProfileMutation({
                     ...profileState,
-                    profiles: profileState.profiles.filter(item => item.id !== profileId),
-                    ghosts: [...profileState.ghosts, ...ghosts]
+                    profiles: nextProfiles,
+                    ghosts: [
+                        ...profileState.ghosts.filter(item => !sameProfilePerson(deceased, item)),
+                        ghost
+                    ]
                 }, nextAppointments);
             }
 
@@ -8281,6 +8590,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const profile = profileState.profiles.find(item => item.id === profileId);
                 const record = appointments.find(item => item.id === recordId);
                 if (!profile || !record) return;
+                if (findDeathGhost(record)) {
+                    showToast("Este CPF tem óbito registrado e não pode ser vinculado a um perfil ativo.");
+                    return;
+                }
                 const memberships = findProfileMemberships(record);
                 if (memberships.length > 1
                     || memberships.length === 1 && memberships[0].profile.id !== profileId
@@ -8289,13 +8602,17 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     return;
                 }
                 const nextAppointments = appointments.map(item =>
-                    item.id === recordId ? { ...item, profileId } : item);
+                    item.id === recordId ? { ...item, profileId, profileKey: profile.syncId } : item);
                 await saveProfileMutation(profileState, nextAppointments);
             }
 
             async function addAttendedPersonToFamilyProfile(recordId) {
                 const record = appointments.find(item => item.id === recordId);
                 if (!record) return;
+                if (findDeathGhost(record)) {
+                    showToast("Este CPF tem óbito registrado e não pode ser reativado em um perfil familiar.");
+                    return;
+                }
                 const matches = findProfileMemberships(record);
                 if (matches.length > 1) {
                     showToast("A pessoa aparece em mais de um perfil. Resolva as duplicidades na consulta de perfis.");
@@ -8306,20 +8623,38 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         showToast("O atendimento não contém o nome necessário para criar um perfil.");
                         return;
                     }
-                    const member = createProfileMember(record.nome, record.cpf);
-                    const tempId = `new-${createUserId()}`;
+                    const inactiveGhost = findInactiveGhost(record);
+                    if (inactiveGhost && !window.confirm(
+                        `${record.nome} consta como registro fantasma. Deseja reativar a pessoa e seu histórico em um novo perfil?`
+                    )) return;
+                    const member = inactiveGhost
+                        ? restoreInactiveProfileMember(
+                            inactiveGhost, record.nome, record.cpf, record.endereco, record.numero
+                        )
+                        : createProfileMember(record.nome, record.cpf, record.endereco, record.numero);
+                    const allocation = allocateProfileId(profileState);
+                    const profileId = allocation.id;
+                    const newProfile = makeProfile(member, profileId);
                     const nextState = {
-                        ...profileState,
-                        profiles: [...profileState.profiles, makeProfile(member, tempId)],
-                        ghosts: profileState.ghosts.filter(item => !sameProfilePerson(record, item))
+                        ...allocation.state,
+                        profiles: [...allocation.state.profiles, newProfile],
+                        ghosts: allocation.state.ghosts.filter(item =>
+                            item.deathReported === true || !sameProfilePerson(record, item))
                     };
-                    const nextAppointments = appointments.map(item =>
-                        item.id === recordId ? { ...item, profileId: tempId } : item);
+                    const restoredAppointments = inactiveGhost
+                        ? updateMemberAppointments(appointments, inactiveGhost, profileId, undefined, newProfile.syncId)
+                        : appointments;
+                    const nextAppointments = restoredAppointments.map(item =>
+                        item.id === recordId
+                            ? { ...item, profileId, profileKey: newProfile.syncId }
+                            : item);
                     if (!await saveProfileMutation(nextState, nextAppointments)) return;
                 } else {
-                    const profileId = matches[0].profile.id;
+                    const matchedProfile = matches[0].profile;
                     const nextAppointments = appointments.map(item =>
-                        item.id === recordId ? { ...item, profileId } : item);
+                        item.id === recordId
+                            ? { ...item, profileId: matchedProfile.id, profileKey: matchedProfile.syncId }
+                            : item);
                     if (!await saveProfileMutation(profileState, nextAppointments)) return;
                 }
                 selectMainTab("profiles");
@@ -8327,15 +8662,29 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             }
 
             function bindProfileControls() {
+                const profileNameInput = document.getElementById("profile-new-name");
+                const profileCpfInput = document.getElementById("profile-new-cpf");
+                const profileAddressInput = document.getElementById("profile-new-address");
+                const profileNumberInput = document.getElementById("profile-new-number");
+                profileNameInput.addEventListener("input", () => formatCapitalizedInput(profileNameInput));
+                profileCpfInput.addEventListener("input", () => formatInputValue(
+                    profileCpfInput,
+                    formatCpf,
+                    value => value.length === 14 ? "" : "Digite os 11 números do CPF."
+                ));
+                profileAddressInput.addEventListener("input", () => formatCapitalizedInput(profileAddressInput));
+                profileNumberInput.addEventListener("input", () => formatCapitalizedInput(profileNumberInput));
                 document.getElementById("profile-create-form").addEventListener("submit", async event => {
                     event.preventDefault();
                     const form = event.currentTarget;
                     const name = document.getElementById("profile-new-name");
                     const cpf = document.getElementById("profile-new-cpf");
+                    const address = document.getElementById("profile-new-address");
+                    const number = document.getElementById("profile-new-number");
                     const status = document.getElementById("profile-create-status");
-                    const created = await createFamilyProfile(name.value, cpf.value);
+                    const created = await createFamilyProfile(name.value, cpf.value, "", address.value, number.value);
                     if (created) {
-                        status.textContent = "Perfil criado e numerado em sequência.";
+                        status.textContent = "Perfil criado com um ID fixo.";
                         form.reset();
                     } else {
                         status.textContent = "O perfil não foi criado.";
@@ -8348,6 +8697,19 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 pendingProfilesTab.addEventListener("click", () => selectMainTab("pending-profiles"));
                 const profileList = document.getElementById("profile-list");
                 const ghostProfileList = document.getElementById("ghost-profile-list");
+                profileList.addEventListener("input", event => {
+                    const input = event.target;
+                    if (!(input instanceof HTMLInputElement)) return;
+                    if (input.name === "name" && input.closest("[data-profile-add-form]")) {
+                        formatCapitalizedInput(input);
+                    } else if (input.name === "cpf" && input.closest("[data-profile-add-form]")) {
+                        formatInputValue(input, formatCpf,
+                            value => value.length === 14 ? "" : "Digite os 11 números do CPF.");
+                    } else if (["address", "number"].includes(input.name)
+                        && input.closest("[data-profile-add-form]")) {
+                        formatCapitalizedInput(input);
+                    }
+                });
                 profileList.addEventListener("toggle", renderProfileTimelineOnExpand, true);
                 ghostProfileList.addEventListener("toggle", renderProfileTimelineOnExpand, true);
                 profileList.addEventListener("click", async event => {
@@ -8367,12 +8729,13 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         await saveProfileMutation(nextState, appointments);
                     } else if (button.dataset.profileDeath) {
                         const profile = profileState.profiles.find(item => item.id === button.dataset.profileDeath);
-                        const responsible = profile?.members.find(member => member.id === profile.responsibleMemberId)
-                            || profile?.members[0];
+                        const member = profile?.members.find(item => item.id === button.dataset.memberId);
                         if (!profile) return;
+                        if (!member) return;
                         pendingDeathProfileId = profile.id;
+                        pendingDeathMemberId = member.id;
                         document.getElementById("profile-death-dialog-message").textContent =
-                            `Responsável: ${responsible?.name || "não definido"} · Perfil #${profile.id}.`;
+                            `Pessoa: ${member.name} · Perfil #${profile.id}. Os atendimentos permanecerão no histórico geral.`;
                         document.getElementById("profile-death-confirm-checkbox").checked = false;
                         document.getElementById("profile-death-confirm").disabled = true;
                         document.getElementById("profile-death-dialog-overlay").hidden = false;
@@ -8386,7 +8749,17 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     event.preventDefault();
                     const name = form.elements.namedItem("name");
                     const cpf = form.elements.namedItem("cpf");
-                    if (await addMemberToProfile(form.dataset.profileAddForm, name.value, cpf.value)) {
+                    const address = form.elements.namedItem("address");
+                    const number = form.elements.namedItem("number");
+                    if (await addMemberToProfile(
+                        form.dataset.profileAddForm,
+                        name.value,
+                        cpf.value,
+                        "",
+                        address.value,
+                        number.value,
+                        true
+                    )) {
                         form.reset();
                         showToast("Integrante adicionado ao perfil.");
                     }
@@ -8420,6 +8793,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                             if (record.profileId !== profile.id) return record;
                             const unlinked = { ...record };
                             delete unlinked.profileId;
+                            delete unlinked.profileKey;
                             return unlinked;
                         });
                         if (await saveProfileMutation({
@@ -8447,16 +8821,20 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 });
                 document.getElementById("profile-death-cancel").addEventListener("click", () => {
                     pendingDeathProfileId = null;
+                    pendingDeathMemberId = null;
                     document.getElementById("profile-death-dialog-overlay").hidden = true;
                 });
                 document.getElementById("profile-death-confirm").addEventListener("click", async () => {
                     if (!pendingDeathProfileId
+                        || !pendingDeathMemberId
                         || !document.getElementById("profile-death-confirm-checkbox").checked) return;
                     const profileId = pendingDeathProfileId;
-                    if (await recordProfileDeath(profileId)) {
+                    const memberId = pendingDeathMemberId;
+                    if (await recordProfileDeath(profileId, memberId)) {
                         pendingDeathProfileId = null;
+                        pendingDeathMemberId = null;
                         document.getElementById("profile-death-dialog-overlay").hidden = true;
-                        showToast("Perfil encerrado e integrantes preservados como fantasmas. A alteração pode ser desfeita.");
+                        showToast("Óbito registrado. A pessoa saiu do perfil ativo e os atendimentos continuam no histórico. A alteração pode ser desfeita.");
                     }
                 });
                 document.getElementById("profile-inactivity-save").addEventListener("click", async () => {
@@ -8584,9 +8962,9 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const today = new Date();
                 let month = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
                 const availableMonths = [];
-                for (let index = 0; index < 4; index += 1) {
-                    month = nextMonthKey(month);
+                for (let index = 0; index < 3; index += 1) {
                     availableMonths.push(month);
+                    month = nextMonthKey(month);
                 }
                 const months = selectedMonth && !availableMonths.includes(selectedMonth)
                     ? [selectedMonth, ...availableMonths.slice(0, 3)]
@@ -8806,13 +9184,15 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 renderPaaHistory();
             }
 
-            function exportSpreadsheet(records, periodLabel, suffix) {
+            function exportSpreadsheet(records, periodLabel, suffix, selectedColumns = null, recordsAreServiceRows = false) {
                 if (!records.length) {
                     showToast("Não há atendimentos para exportar.");
                     return;
                 }
-                records = records.flatMap(getServiceRows);
-                const columns = [
+                if (!recordsAreServiceRows) records = records.flatMap(getServiceRows);
+                const columns = selectedColumns
+                    ? selectedColumns.map(column => [column.label, column.value])
+                    : [
                     ["Data e hora do atendimento", record => formatDateTime(record.createdAt)],
                     ["Nome", record => record.nome],
                     ["Endereço", record => formattedAddress(record)],
@@ -8828,8 +9208,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         columns.map(([label]) => label),
                         ...records.map(record => columns.map(([, value]) => value(record)))
                     ]);
-                    document.getElementById("export-menu").hidden = true;
-                    document.getElementById("export-toggle").setAttribute("aria-expanded", "false");
+                    closeExportDialog();
                     showToast(`${records.length} ${records.length === 1 ? "atendimento exportado" : "atendimentos exportados"} para .csv.`);
                     return;
                 }
@@ -8840,6 +9219,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const headers = columns.map(([label]) => cell(label, "Header")).join("");
                 const rows = records.map(record => `<Row ss:AutoFitHeight="1">${columns.map(([, value]) => cell(value(record))).join("")}</Row>`).join("");
                 const title = `Atendimento - CRAS | ${periodLabel}`;
+                const mergeAcross = columns.length > 1 ? ` ss:MergeAcross="${columns.length - 1}"` : "";
+                const columnWidths = columns.map(() => "<Column ss:Width=\"160\"/>").join("");
                 const worksheet = `<?xml version="1.0"?>
 <?mso-application progid="Excel.Sheet"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet" xmlns:html="http://www.w3.org/TR/REC-html40">
@@ -8850,9 +9231,9 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
 <Style ss:ID="Header"><Alignment ss:Vertical="Center" ss:WrapText="1"/><Font ss:FontName="Arial" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#1D5139" ss:Pattern="Solid"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#A8B8AA"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#A8B8AA"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#A8B8AA"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#A8B8AA"/></Borders></Style>
 <Style ss:ID="Cell"><Alignment ss:Vertical="Center" ss:WrapText="1"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#C7D1C9"/><Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#C7D1C9"/><Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#C7D1C9"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#C7D1C9"/></Borders></Style>
 </Styles>
-<Worksheet ss:Name="Atendimentos"><Table ss:ExpandedColumnCount="9" ss:ExpandedRowCount="${records.length + 3}" x:FullColumns="1" x:FullRows="1">
-<Column ss:Width="150"/><Column ss:Width="190"/><Column ss:Width="330"/><Column ss:Width="100"/><Column ss:Width="175"/><Column ss:Width="165"/><Column ss:Width="145"/><Column ss:Width="145"/><Column ss:Width="200"/>
-<Row ss:Height="32">${cell(title, "Title", " ss:MergeAcross=\"8\"")}</Row><Row ss:Height="10"/><Row ss:Height="32">${headers}</Row>${rows}
+<Worksheet ss:Name="Atendimentos"><Table ss:ExpandedColumnCount="${columns.length}" ss:ExpandedRowCount="${records.length + 3}" x:FullColumns="1" x:FullRows="1">
+${columnWidths}
+<Row ss:Height="32">${cell(title, "Title", mergeAcross)}</Row><Row ss:Height="10"/><Row ss:Height="32">${headers}</Row>${rows}
 </Table><WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel"><PageSetup><Layout x:Orientation="Landscape"/></PageSetup><FitToPage/><Print><ValidPrinterInfo/><PaperSizeIndex>9</PaperSizeIndex><Scale>80</Scale></Print><Selected/><Panes><Pane><Number>3</Number><ActiveRow>3</ActiveRow><ActiveCol>0</ActiveCol></Pane></Panes><ProtectObjects>False</ProtectObjects><ProtectScenarios>False</ProtectScenarios></WorksheetOptions></Worksheet>
 </Workbook>`;
                 const blob = new Blob(["\uFEFF", worksheet], { type: "application/vnd.ms-excel;charset=utf-8;" });
@@ -8864,8 +9245,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 link.click();
                 link.remove();
                 window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-                document.getElementById("export-menu").hidden = true;
-                document.getElementById("export-toggle").setAttribute("aria-expanded", "false");
+                closeExportDialog();
                 showToast(`${records.length} ${records.length === 1 ? "atendimento exportado" : "atendimentos exportados"}.`);
             }
 
@@ -9239,11 +9619,26 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     || !Array.isArray(rawProfileState.profiles) || !Array.isArray(rawProfileState.ghosts)) {
                     throw new Error("A lista de perfis familiares do backup está inválida.");
                 }
-                const importedProfiles = rawProfileState.profiles.map((profile, index) => {
-                    if (!profile || profile.id !== String(index + 1)
+                const hasStableProfileIds =
+                    rawProfileState.profileIdMigrationVersion === PROFILE_ID_MIGRATION_VERSION;
+                const orderedRawProfiles = [...rawProfileState.profiles].sort((left, right) =>
+                    (Number.isSafeInteger(Number(left?.id)) && Number(left.id) > 0 ? Number(left.id) : Infinity)
+                        - (Number.isSafeInteger(Number(right?.id)) && Number(right.id) > 0 ? Number(right.id) : Infinity)
+                    || String(left?.createdAt || "").localeCompare(String(right?.createdAt || ""))
+                    || String(left?.syncId || "").localeCompare(String(right?.syncId || "")));
+                const importedProfileIdMap = new Map();
+                const importedProfiles = orderedRawProfiles.map((profile, index) => {
+                    if (!profile || !/^[1-9]\d*$/.test(String(profile.id))
+                        || !Number.isSafeInteger(Number(profile.id))
                         || !Array.isArray(profile.members) || !profile.members.length) {
                         throw new Error(`O Perfil ${index + 1} do backup está inválido.`);
                     }
+                    const sourceId = String(profile.id);
+                    if (importedProfileIdMap.has(sourceId)) {
+                        throw new Error(`O Perfil ${index + 1} do backup tem um ID duplicado.`);
+                    }
+                    const importedId = hasStableProfileIds ? sourceId : String(index + 1);
+                    importedProfileIdMap.set(sourceId, importedId);
                     const members = profile.members.map((member, memberIndex) => {
                         if (!member || typeof member.id !== "string" || !member.id
                             || typeof member.name !== "string" || !member.name.trim()
@@ -9258,9 +9653,39 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     }
                     return {
                         ...profile,
-                        id: String(index + 1),
+                        id: importedId,
                         members,
                         responsibleMemberId: profile.responsibleMemberId || members[0].id
+                    };
+                });
+                const importedProfilesById = new Map(orderedRawProfiles.map(profile =>
+                    [String(profile.id), profile]));
+                const importedProfilesBySyncId = new Map(orderedRawProfiles
+                    .filter(profile => typeof profile?.syncId === "string" && profile.syncId)
+                    .map(profile => [profile.syncId, profile]));
+                const normalizedImportedAppointments = importedAppointments.map(record => {
+                    if (!record.profileId && !record.profileKey) return record;
+                    const keyedProfile = record.profileKey
+                        ? importedProfilesBySyncId.get(record.profileKey)
+                        : null;
+                    const sourceProfile = keyedProfile
+                        && (!record.profileId || String(record.profileId) === String(keyedProfile.id))
+                        ? keyedProfile
+                        : importedProfilesById.get(String(record.profileId || ""));
+                    const profileId = sourceProfile
+                        ? importedProfileIdMap.get(String(sourceProfile.id))
+                        : "";
+                    const importedProfile = importedProfiles.find(profile => profile.id === profileId);
+                    if (!profileId || !importedProfile) {
+                        const unlinked = { ...record };
+                        delete unlinked.profileId;
+                        delete unlinked.profileKey;
+                        return unlinked;
+                    }
+                    return {
+                        ...record,
+                        profileId,
+                        ...(importedProfile.syncId ? { profileKey: importedProfile.syncId } : {})
                     };
                 });
                 const importedGhosts = rawProfileState.ghosts.map((person, index) => {
@@ -9279,7 +9704,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 }
                 return {
                     importedTechnicalE2EE,
-                    importedAppointments,
+                    importedAppointments: normalizedImportedAppointments,
                     importedPeople: validatedPeople,
                     importedRoutes,
                     importedRouteQueueTags,
@@ -9287,7 +9712,16 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     importedAssistants,
                     importedUsers,
                     importedPaaRecords: validatedPaaRecords,
-                    importedProfileState: { profiles: importedProfiles, ghosts: importedGhosts },
+                    importedProfileState: {
+                        ...(hasStableProfileIds
+                            ? {
+                                profileIdMigrationVersion: PROFILE_ID_MIGRATION_VERSION,
+                                nextProfileId: rawProfileState.nextProfileId
+                            }
+                            : {}),
+                        profiles: importedProfiles,
+                        ghosts: importedGhosts
+                    },
                     importedInactivityYears
                 };
             }
@@ -9313,7 +9747,27 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         return safeMember;
                     });
                     if (!destinationId) {
-                        destinationId = `backup-${createUserId()}`;
+                        const importedNumericId = Number(importedProfile.id);
+                        const canPreserveImportedId = importedState.profileIdMigrationVersion
+                            === PROFILE_ID_MIGRATION_VERSION
+                            && Number.isSafeInteger(importedNumericId)
+                            && importedNumericId > 0
+                            && !nextState.profiles.some(profile =>
+                                String(profile.id) === String(importedNumericId));
+                        if (canPreserveImportedId) {
+                            destinationId = String(importedNumericId);
+                            const currentNextId = Number(nextState.nextProfileId);
+                            nextState = normalizeProfileIdState({
+                                ...nextState,
+                                nextProfileId: Number.isSafeInteger(currentNextId)
+                                    ? Math.max(currentNextId, importedNumericId + 1)
+                                    : importedNumericId + 1
+                            });
+                        } else {
+                            const allocation = allocateProfileId(nextState);
+                            nextState = allocation.state;
+                            destinationId = allocation.id;
+                        }
                         let syncId = importedProfile.syncId || createUserId();
                         while (knownProfileKeys.has(syncId)) syncId = createUserId();
                         knownProfileKeys.add(syncId);
@@ -9350,15 +9804,14 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         nextState.ghosts.push(ghost);
                     }
                 });
-                const normalized = renumberProfiles(nextState, []);
                 const importedProfileIds = new Map();
                 importedTargets.forEach((destinationId, sourceId) => {
-                    const id = normalized.idMap.get(String(destinationId));
-                    if (id) importedProfileIds.set(String(sourceId), id);
+                    importedProfileIds.set(String(sourceId), destinationId);
                 });
                 return {
-                    state: normalized.state,
-                    existingProfileIds: normalized.idMap,
+                    state: nextState,
+                    existingProfileIds: new Map(nextState.profiles.map(profile =>
+                        [String(profile.id), String(profile.id)])),
                     importedProfileIds,
                     importedProfileKeys
                 };
@@ -9841,13 +10294,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const selectedAssistant = form.querySelector("input[name='assistente']:checked");
                 const selectedRoutes = getSelectedRoutes();
                 updateAssistantRequirement();
-                if (!nationalityValue.value.trim()) {
-                    nationalityOptions.hidden = false;
-                    nationalityTrigger.setAttribute("aria-expanded", "true");
-                    formStatus.textContent = "Selecione uma nacionalidade.";
-                    nationalityTrigger.focus();
-                    return;
-                }
                 if (!form.reportValidity()) {
                     formStatus.textContent = selectedRoutes.some(route =>
                         getRouteQueueTags(route).includes(QUEUE_TAGS.assistencia)) && !selectedAssistant
@@ -9989,22 +10435,67 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     nome: nameInput.value,
                     cpf: cpfInput.value.replace(/\D/g, "")
                 };
+                const enteredAddress = parseCombinedAddress(addressInput.value);
                 const matchingProfiles = findProfileMemberships(enteredPerson);
+                const deathGhost = findDeathGhost(enteredPerson);
                 let linkedProfileId = editingAppointmentId ? currentRecord?.profileId || "" : "";
                 let nextProfileState = profileState;
+                let restoredGhost = null;
+                if (deathGhost && matchingProfiles.length) {
+                    formStatus.textContent = "Este CPF tem óbito registrado e não pode ser vinculado a um perfil ativo.";
+                    showToast("Este CPF tem óbito registrado e não pode ser vinculado a um perfil ativo.");
+                    return;
+                }
                 if (!linkedProfileId && matchingProfiles.length === 1) {
                     linkedProfileId = matchingProfiles[0].profile.id;
                 } else if (!linkedProfileId && matchingProfiles.length > 1) {
                     formStatus.textContent = "A pessoa aparece em mais de um perfil. Resolva a duplicidade antes de registrar o atendimento.";
                     showToast("Resolva a duplicidade de perfis antes de registrar este atendimento.");
                     return;
-                } else if (!linkedProfileId) {
-                    const member = createProfileMember(enteredPerson.nome, enteredPerson.cpf);
-                    linkedProfileId = `new-${createUserId()}`;
+                } else if (!linkedProfileId && !deathGhost) {
+                    restoredGhost = findInactiveGhost(enteredPerson);
+                    const member = restoredGhost
+                        ? restoreInactiveProfileMember(
+                            restoredGhost,
+                            enteredPerson.nome,
+                            enteredPerson.cpf,
+                            enteredAddress.endereco,
+                            enteredAddress.numero
+                        )
+                        : createProfileMember(
+                            enteredPerson.nome,
+                            enteredPerson.cpf,
+                            enteredAddress.endereco,
+                            enteredAddress.numero
+                        );
+                    const allocation = allocateProfileId(profileState);
+                    linkedProfileId = allocation.id;
                     nextProfileState = {
-                        ...profileState,
-                        profiles: [...profileState.profiles, makeProfile(member, linkedProfileId)]
+                        ...allocation.state,
+                        profiles: [...allocation.state.profiles, makeProfile(member, linkedProfileId)],
+                        ghosts: restoredGhost
+                            ? allocation.state.ghosts.filter(person =>
+                                person.deathReported === true || !sameProfilePerson(enteredPerson, person))
+                            : allocation.state.ghosts
                     };
+                }
+                if (linkedProfileId && (enteredAddress.endereco || enteredAddress.numero)) {
+                    const targetProfile = nextProfileState.profiles.find(profile => profile.id === linkedProfileId);
+                    const targetMember = targetProfile?.members.find(member =>
+                        sameProfilePerson(member, enteredPerson));
+                    if (targetMember) {
+                        nextProfileState = {
+                            ...nextProfileState,
+                            profiles: nextProfileState.profiles.map(profile => profile.id === linkedProfileId
+                                ? {
+                                    ...profile,
+                                    members: profile.members.map(member => member.id === targetMember.id
+                                        ? withProfileAddress(member, enteredAddress.endereco, enteredAddress.numero)
+                                        : member)
+                                }
+                                : profile)
+                        };
+                    }
                 }
                 const linkedProfile = nextProfileState.profiles.find(profile => profile.id === linkedProfileId);
                 const recordData = {
@@ -10046,7 +10537,12 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     ? [...people.filter(person => person.key !== updatedPerson.key), updatedPerson]
                     : people.map(person => person.key === updatedPerson.key ? updatedPerson : person);
                 let previousRecord = null;
-                let nextAppointments = appointments;
+                const baseAppointments = restoredGhost
+                    ? updateMemberAppointments(
+                        appointments, restoredGhost, linkedProfileId, undefined, linkedProfile?.syncId
+                    )
+                    : appointments;
+                let nextAppointments = baseAppointments;
                 if (editingAppointmentId) {
                     const index = appointments.findIndex(record => record.id === editingAppointmentId);
                     if (index === -1) {
@@ -10068,10 +10564,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                         );
                     }
                     delete updatedRecord.etnia;
-                    nextAppointments = appointments.map((record, recordIndex) =>
+                    nextAppointments = baseAppointments.map((record, recordIndex) =>
                         recordIndex === index ? updatedRecord : record);
                 } else {
-                    nextAppointments = [...appointments, recordData];
+                    nextAppointments = [...baseAppointments, recordData];
                 }
                 const saved = await saveAppointmentAndPeople(nextAppointments, nextPeople, nextProfileState);
                 if (!saved) return;
@@ -10243,12 +10739,6 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 historyPage += 1;
                 renderHistory();
             });
-            document.getElementById("report-generate").addEventListener("click", generateCustomReport);
-            document.getElementById("report-export-ods").addEventListener("click", exportCustomReportToOds);
-            document.getElementById("report-export-csv").addEventListener("click", exportCustomReportToCsv);
-            document.querySelectorAll("input[name='report-column']").forEach(input =>
-                input.addEventListener("change", updateReportColumnOptions));
-            updateReportColumnOptions();
             document.getElementById("history-undo").addEventListener("click", undoHistoryAction);
             document.addEventListener("keydown", event => {
                 if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.repeat) return;
@@ -10312,33 +10802,31 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
 
             const exportMenu = document.getElementById("export-menu");
             const exportToggle = document.getElementById("export-toggle");
-            exportToggle.addEventListener("click", () => {
-                exportMenu.hidden = !exportMenu.hidden;
-                exportToggle.setAttribute("aria-expanded", String(!exportMenu.hidden));
+            document.body.appendChild(exportMenu);
+            renderExportColumnHeaders();
+            exportToggle.addEventListener("click", openExportDialog);
+            document.getElementById("export-close").addEventListener("click", closeExportDialog);
+            document.getElementById("export-cancel").addEventListener("click", closeExportDialog);
+            exportMenu.addEventListener("click", event => {
+                if (event.target === exportMenu) closeExportDialog();
             });
-            document.getElementById("export-latest").addEventListener("click", () => {
-                const latestDate = [...appointments].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
-                if (latestDate) {
-                    const date = dateKey(latestDate.createdAt);
-                    const label = new Intl.DateTimeFormat("pt-BR", { dateStyle: "long" }).format(new Date(`${date}T12:00:00`));
-                    exportSpreadsheet(appointments.filter(record => dateKey(record.createdAt) === date), label, date);
-                }
+            document.addEventListener("keydown", event => {
+                if (event.key === "Escape" && !exportMenu.hidden) closeExportDialog();
             });
-            document.getElementById("export-selected").addEventListener("click", () => {
-                const date = document.getElementById("export-date").value;
-                const label = date ? new Intl.DateTimeFormat("pt-BR", { dateStyle: "long" }).format(new Date(`${date}T12:00:00`)) : "Dia selecionado";
-                exportSpreadsheet(appointments.filter(record => dateKey(record.createdAt) === date), label, date || "dia");
+            document.querySelectorAll("[data-export-mode]").forEach(button => {
+                button.addEventListener("click", () => setExportMode(button.dataset.exportMode));
             });
-            document.getElementById("export-month-selected").addEventListener("click", () => {
-                const month = document.getElementById("export-month").value;
-                if (!month) return;
-                const label = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(`${month}-01T12:00:00`));
-                const records = appointments
-                    .filter(record => dateKey(record.createdAt).slice(0, 7) === month)
-                    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
-                exportSpreadsheet(records, label, month);
+            [
+                "export-date", "export-month", "report-date-from", "report-date-to",
+                "report-assistant", "report-route", "report-profile-id", "report-sort"
+            ].forEach(id => document.getElementById(id).addEventListener("change", generateCustomReport));
+            document.getElementById("report-name").addEventListener("input", generateCustomReport);
+            document.getElementById("report-head").addEventListener("change", event => {
+                if (event.target.matches("input[name='report-column']")) generateCustomReport();
             });
-            document.getElementById("export-all").addEventListener("click", () => exportSpreadsheet([...appointments].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)), "Todos os dias", "todos-os-dias"));
+            document.getElementById("export-format").addEventListener("change", updateExportFormatLabel);
+            document.getElementById("export-confirm").addEventListener("click", confirmSpreadsheetExport);
+            updateExportFormatLabel();
             document.getElementById("backup-export").addEventListener("click", exportBackup);
             const backupFile = document.getElementById("backup-file");
             document.getElementById("backup-import").addEventListener("click", () => backupFile.click());
@@ -10674,9 +11162,10 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
             document.addEventListener("click", event => {
                 if (event.target.closest("#tutorial-card")) return;
                 if (!event.target.closest(".field-personal-autocomplete")) closeHistorySuggestions();
-                if (!event.target.closest(".export-dock") && !exportMenu.hidden) {
-                    exportMenu.hidden = true;
-                    exportToggle.setAttribute("aria-expanded", "false");
+                if (!event.target.closest("#export-menu")
+                    && !event.target.closest("#export-toggle")
+                    && !exportMenu.hidden) {
+                    closeExportDialog();
                 }
                 const accessibilityMenu = document.getElementById("accessibility-menu");
                 if (!event.target.closest(".accessibility-wrap") && !accessibilityMenu.hidden) {
@@ -10690,7 +11179,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 { selector: "#nome", title: "Informe nome e CPF", roles: ["admin", "caseworker", "reception", "intern"], description: "Digite o nome e o CPF. A pontuação do CPF é preenchida automaticamente; ambos são obrigatórios." },
                 { selector: "#telefone", title: "Adicione um telefone", roles: ["admin", "caseworker", "reception", "intern"], description: "Telefone é opcional. Se informar, digite os números incluindo o DDD." },
                 { selector: "#endereco", title: "Endereço e número juntos", roles: ["admin", "caseworker", "reception", "intern"], description: "Use um só campo. Digite endereço, vírgula e número; complemento também pode vir depois da vírgula. Exemplo: Rua A, 12, fundos." },
-                { selector: "#nationality-trigger", title: "Nacionalidade obrigatória", roles: ["admin", "caseworker", "reception", "intern"], description: "Escolha ao menos uma opção. Brasileiro aparece primeiro; ao pesquisar e pressionar Enter, a primeira opção encontrada é selecionada." },
+                { selector: "#nationality-trigger", title: "Nacionalidade opcional", roles: ["admin", "caseworker", "reception", "intern"], description: "Se desejar, escolha uma opção. Brasileiro aparece primeiro; ao pesquisar e pressionar Enter, a primeira opção encontrada é selecionada." },
                 { selector: "#date-disclosure summary", title: "Data do atendimento", roles: ["admin", "caseworker", "reception", "intern"], description: "Por padrão, usa a data e hora atuais. Abra esta opção para registrar um atendimento feito anteriormente." },
                 { selector: "#route-trigger", title: "Escolha o encaminhamento", roles: ["admin", "caseworker", "reception", "intern"], description: "Todas as opções ficam visíveis em cartões. Selecione uma ou mais; para Atendimento Técnico, escolha também quem atenderá." },
                 { selector: "#add-route-form", title: "Cadastre encaminhamentos", roles: ["admin", "reception", "intern"], description: "Se necessário, adicione uma opção e defina se ela vai para a fila técnica, para Cadastro Único, para ambas ou para nenhuma." },
@@ -10701,7 +11190,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 { selector: "#paa-tab", title: "Cadastro do PAA", description: "Selecione manualmente um dos próximos quatro meses. O sistema não avança o mês automaticamente; registros podem ser sincronizados com a planilha Google." },
                 { selector: ".history-record-table", title: "Pesquise no histórico", roles: ["admin", "reception", "intern"], description: "Clique no título de uma coluna para abrir a lupa, pesquisar e ordenar. Filtros de colunas diferentes são combinados; a última coluna escolhida fica destacada e tem prioridade de ordenação." },
                 { selector: "#report-menu summary", title: "Exporte uma tabela personalizada", roles: ["admin", "reception", "intern"], description: "Escolha o período e filtre por atendente, encaminhamento, nome ou ID do perfil. Desmarque nomes de colunas para ocultá-las; exporte o resultado em ODS." },
-                { selector: "#export-toggle", title: "Planilhas e backups", roles: ["admin", "reception", "intern"], description: "Exporte atendimentos por dia, mês ou todos. Também é possível criar e restaurar um backup JSON." },
+                { selector: "#export-toggle", title: "Planilhas e backups", roles: ["admin", "reception", "intern"], description: "Exporte atendimentos por data, mês ou período — inclusive o histórico completo. Também é possível criar e restaurar um backup JSON." },
                 { selector: "#dashboard-customize-toggle", title: "Personalize o sistema", description: "Escolha quais cartões aparecem no painel e altere a ordem. Nas configurações, ajuste tema, contraste, tamanho da fonte e outras preferências." },
                 { selector: "#accessibility-toggle", title: "Preferências e acessibilidade", description: "Abra as configurações para personalizar tema, contraste, tamanho da fonte, animações e textos explicativos." },
                 { selector: "#sync-indicator", title: "Erros e sincronização", description: "Se houver falha de sincronização, os dados continuam salvos localmente. Confira a mensagem de status, a conexão de rede e o servidor central em Configurações; tente sincronizar novamente após corrigir." },
@@ -10720,6 +11209,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 document.getElementById("accessibility-toggle").setAttribute("aria-expanded", "false");
                 document.getElementById("export-menu").hidden = true;
                 document.getElementById("export-toggle").setAttribute("aria-expanded", "false");
+                document.getElementById("report-menu").open = false;
+                document.querySelector(".export-backup").open = false;
                 document.getElementById("route-options").hidden = true;
                 document.getElementById("route-trigger").setAttribute("aria-expanded", "false");
                 document.getElementById("nationality-options").hidden = true;
@@ -10735,10 +11226,12 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const step = tutorialSteps[tutorialIndex];
                 const needsAccessibilityMenu = step.selector === "#accessibility-toggle"
                     || step.selector === "#check-updates-btn";
-                const needsExportMenu = step.selector === "#spreadsheet-export-title" || step.selector === "#json-export-title";
+                const needsReportMenu = step.selector === "#report-menu summary";
+                const needsExportMenu = step.selector === "#spreadsheet-export-title"
+                    || step.selector === "#json-export-title"
+                    || needsReportMenu;
                 const needsRouteOptions = step.selector === "#add-route-form";
                 const needsNationalityOptions = step.selector === "#nationality-trigger";
-                const needsReportMenu = step.selector === "#report-menu summary";
                 if (step.selector === ".queue-dashboards"
                     || activeUser?.role === "caseworker"
                         && ["#form-title", "#nome", "#telefone", "#endereco", "#nationality-trigger",
@@ -10758,6 +11251,7 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                 const routeOptions = document.getElementById("route-options");
                 const nationalityOptions = document.getElementById("nationality-options");
                 document.getElementById("report-menu").open = needsReportMenu;
+                document.querySelector(".export-backup").open = step.selector === "#json-export-title";
                 accessibilityMenu.hidden = !needsAccessibilityMenu;
                 document.getElementById("accessibility-toggle").setAttribute("aria-expanded", String(needsAccessibilityMenu));
                 exportMenu.hidden = !needsExportMenu;

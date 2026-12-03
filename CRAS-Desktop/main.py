@@ -80,6 +80,7 @@ MACHINE_EXPORT_FORMAT = "cras-ouro-preto-machine-export"
 MACHINE_EXPORT_VERSION = 1
 TECHNICAL_E2EE_SETTING = "cras-ouro-preto-technical-e2ee-v1"
 PROFILE_STATE_SETTING = "cras-ouro-preto-perfis-familiares-v1"
+PROFILE_ID_MIGRATION_VERSION = 1
 
 PBKDF2_ITERATIONS = 200_000
 MOBILE_ACCESS_ITERATIONS = 600_000
@@ -541,11 +542,45 @@ def validate_snapshot(snapshot: object) -> dict:
     return snapshot
 
 
+def snapshot_profile_state(snapshot: dict) -> object:
+    settings = snapshot.get("settings")
+    return settings.get(PROFILE_STATE_SETTING) if isinstance(settings, dict) else None
+
+
+def preserve_profile_id_counter(snapshot: dict, *source_snapshots: dict) -> None:
+    profile_state = snapshot_profile_state(snapshot)
+    if not isinstance(profile_state, dict):
+        return
+    counters = []
+    migration_completed = profile_state.get("profileIdMigrationVersion") == PROFILE_ID_MIGRATION_VERSION
+    for source in (snapshot, *source_snapshots):
+        source_state = snapshot_profile_state(source)
+        if not isinstance(source_state, dict):
+            continue
+        migration_completed = migration_completed or (
+            source_state.get("profileIdMigrationVersion") == PROFILE_ID_MIGRATION_VERSION
+        )
+        raw_counter = source_state.get("nextProfileId")
+        if isinstance(raw_counter, bool):
+            continue
+        try:
+            counter = int(raw_counter)
+        except (TypeError, ValueError):
+            continue
+        if counter > 0:
+            counters.append(counter)
+    if counters:
+        profile_state["nextProfileId"] = max(counters)
+    if migration_completed:
+        profile_state["profileIdMigrationVersion"] = PROFILE_ID_MIGRATION_VERSION
+
+
 def deduplicate_snapshot_profiles(snapshot: dict) -> bool:
     settings = snapshot.get("settings")
     profile_state = settings.get(PROFILE_STATE_SETTING) if isinstance(settings, dict) else None
     if not isinstance(profile_state, dict):
         return False
+    migration_needed = profile_state.get("profileIdMigrationVersion") != PROFILE_ID_MIGRATION_VERSION
     original_profiles = profile_state.get("profiles")
     if isinstance(original_profiles, dict):
         profiles = [
@@ -558,7 +593,16 @@ def deduplicate_snapshot_profiles(snapshot: dict) -> bool:
     else:
         return False
     if not profiles:
-        return False
+        original_profile_state = canonical(profile_state)
+        try:
+            next_profile_id = int(profile_state.get("nextProfileId"))
+        except (TypeError, ValueError):
+            next_profile_id = 1
+        profile_state["profileIdMigrationVersion"] = PROFILE_ID_MIGRATION_VERSION
+        profile_state["nextProfileId"] = (
+            max(next_profile_id, 1) if not migration_needed else 1
+        )
+        return original_profile_state != canonical(profile_state)
 
     def cpf_key(person: dict) -> str:
         return re.sub(r"\D", "", str(person.get("cpf") or ""))
@@ -680,19 +724,37 @@ def deduplicate_snapshot_profiles(snapshot: dict) -> bool:
         root_to_profile[root] = merged_profile
 
     merged_profiles.sort(key=profile_order)
-    used_ids: set[str] = set()
-    for profile in merged_profiles:
-        profile_id = str(profile.get("id") or "")
-        normalized_id = str(int(profile_id)) if profile_id.isdigit() else ""
-        if normalized_id and int(normalized_id) > 0 and normalized_id not in used_ids:
-            profile["id"] = normalized_id
-            used_ids.add(normalized_id)
-            continue
-        next_id = 1
-        while str(next_id) in used_ids:
-            next_id += 1
-        profile["id"] = str(next_id)
-        used_ids.add(profile["id"])
+    used_profile_ids: set[str] = set()
+    existing_next_id = profile_state.get("nextProfileId")
+    try:
+        next_profile_id = int(existing_next_id)
+    except (TypeError, ValueError):
+        next_profile_id = 1
+    highest_existing_id = max(
+        (profile_order(profile)[0] for profile in merged_profiles if profile_order(profile)[0] != 2**63 - 1),
+        default=0,
+    )
+    if migration_needed:
+        for index, profile in enumerate(merged_profiles, start=1):
+            profile["id"] = str(index)
+            used_profile_ids.add(str(index))
+        next_profile_id = len(merged_profiles) + 1
+    else:
+        next_profile_id = max(next_profile_id, highest_existing_id + 1, 1)
+        for profile in merged_profiles:
+            profile_id = str(profile.get("id") or "")
+            try:
+                numeric_id = int(profile_id)
+            except ValueError:
+                numeric_id = 0
+            if numeric_id > 0 and str(numeric_id) == profile_id and profile_id not in used_profile_ids:
+                used_profile_ids.add(profile_id)
+                continue
+            while str(next_profile_id) in used_profile_ids:
+                next_profile_id += 1
+            profile["id"] = str(next_profile_id)
+            used_profile_ids.add(profile["id"])
+            next_profile_id += 1
 
     profile_by_old_id: dict[str, dict] = {}
     for old_id, roots in old_id_roots.items():
@@ -732,6 +794,9 @@ def deduplicate_snapshot_profiles(snapshot: dict) -> bool:
     for ghost in ghosts:
         if not isinstance(ghost, dict):
             continue
+        former_profile = profile_by_old_id.get(str(ghost.get("formerProfileId") or ""))
+        if migration_needed and former_profile:
+            ghost = {**ghost, "formerProfileId": str(former_profile["id"])}
         cpf, name = cpf_key(ghost), name_key(ghost)
         if cpf and cpf in active_cpfs:
             continue
@@ -753,9 +818,21 @@ def deduplicate_snapshot_profiles(snapshot: dict) -> bool:
         }
     else:
         new_ghosts = list(unique_ghosts.values())
+    highest_known_id = max(
+        [
+            *(int(profile["id"]) for profile in merged_profiles if str(profile["id"]).isdigit()),
+        ],
+        default=0,
+    )
+    if not migration_needed:
+        next_profile_id = max(next_profile_id, highest_known_id + 1)
+    else:
+        next_profile_id = max(len(merged_profiles) + 1, highest_known_id + 1)
     original_profile_state = canonical(profile_state)
     profile_state["profiles"] = new_profiles
     profile_state["ghosts"] = new_ghosts
+    profile_state["profileIdMigrationVersion"] = PROFILE_ID_MIGRATION_VERSION
+    profile_state["nextProfileId"] = next_profile_id
     return (
         original_profile_state != canonical(profile_state)
         or original_appointments != canonical(snapshot.get("appointments", []))
@@ -2174,7 +2251,9 @@ class PeerStore:
                 self.ensure_people_snapshot(
                     db, valid_snapshot, bool(central_row and central_row[0] == "true")
                 )
-                deduplicate_snapshot_profiles(valid_snapshot)
+                preserve_profile_id_counter(valid_snapshot, current_snapshot)
+                if snapshot_profile_state(current_snapshot) != snapshot_profile_state(valid_snapshot):
+                    deduplicate_snapshot_profiles(valid_snapshot)
                 db.execute(
                     "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
                     (canonical(valid_snapshot),),
@@ -2205,7 +2284,6 @@ class PeerStore:
         people_supplied = isinstance(snapshot, dict) and "people" in snapshot
         valid_snapshot = validate_snapshot(snapshot)
         valid_peer_base = validate_snapshot(peer_base)
-        deduplicate_snapshot_profiles(valid_peer_base)
         if actor_role is not None and (
             not isinstance(actor_role, str) or actor_role not in VALID_USER_ROLES
         ):
@@ -2215,6 +2293,16 @@ class PeerStore:
             with db:
                 row = db.execute("SELECT payload, revision FROM current_snapshot WHERE id = 1").fetchone()
                 current_snapshot = validate_snapshot(json.loads(row[0])) if row else dict(EMPTY_SNAPSHOT)
+                peer_base_row = db.execute(
+                    "SELECT payload FROM peer_bases WHERE peer_id = ?", (peer_id,)
+                ).fetchone()
+                stored_peer_base = (
+                    validate_snapshot(json.loads(peer_base_row[0]))
+                    if peer_base_row else dict(EMPTY_SNAPSHOT)
+                )
+                preserve_profile_id_counter(valid_peer_base, stored_peer_base)
+                if snapshot_profile_state(stored_peer_base) != snapshot_profile_state(valid_peer_base):
+                    deduplicate_snapshot_profiles(valid_peer_base)
                 current_e2ee = technical_e2ee_enabled(current_snapshot)
                 preserve_technical_e2ee_setting(
                     current_snapshot, valid_snapshot, actor_role, "computador"
@@ -2237,7 +2325,9 @@ class PeerStore:
                 self.ensure_people_snapshot(
                     db, valid_snapshot, bool(central_row and central_row[0] == "true")
                 )
-                deduplicate_snapshot_profiles(valid_snapshot)
+                preserve_profile_id_counter(valid_snapshot, current_snapshot, valid_peer_base)
+                if snapshot_profile_state(current_snapshot) != snapshot_profile_state(valid_snapshot):
+                    deduplicate_snapshot_profiles(valid_snapshot)
                 payload = canonical(valid_snapshot)
                 db.execute(
                     "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
@@ -2387,7 +2477,12 @@ class PeerStore:
                 self.ensure_people_snapshot(
                     db, merged, bool(central_row and central_row[0] == "true")
                 )
-                deduplicate_snapshot_profiles(merged)
+                preserve_profile_id_counter(merged, local, remote, base)
+                if (
+                    snapshot_profile_state(merged) != snapshot_profile_state(local)
+                    or snapshot_profile_state(merged) != snapshot_profile_state(remote)
+                ):
+                    deduplicate_snapshot_profiles(merged)
                 central_users = merged["settings"].get("cras-ouro-preto-usuarios-v1", [])
                 if isinstance(central_users, list):
                     profiles = {

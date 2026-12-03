@@ -276,12 +276,13 @@ class PeerStoreTests(unittest.TestCase):
 
         self.assertEqual(len(profiles), 2)
         canonical_profile = profiles["profile-b"]
-        self.assertEqual(canonical_profile["id"], "8")
+        self.assertEqual(canonical_profile["id"], "1")
+        self.assertEqual(profiles["profile-distinct"]["id"], "2")
         self.assertEqual(len(canonical_profile["members"]), 2)
         self.assertEqual(canonical_profile["responsibleMemberId"], "member-b")
         self.assertEqual(
             {(record["profileId"], record["profileKey"]) for record in snapshot["appointments"]},
-            {("8", "profile-b")},
+            {("1", "profile-b")},
         )
         self.assertEqual(set(profile_state["ghosts"]), {"ghost-duplicate"})
         self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
@@ -315,11 +316,199 @@ class PeerStoreTests(unittest.TestCase):
             },
         }
 
-        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+        self.assertTrue(main.deduplicate_snapshot_profiles(snapshot))
+        profile_state = snapshot["settings"][main.PROFILE_STATE_SETTING]
+        self.assertEqual(profile_state["profileIdMigrationVersion"], main.PROFILE_ID_MIGRATION_VERSION)
+        self.assertEqual(profile_state["nextProfileId"], 3)
         self.assertEqual(
-            len(snapshot["settings"][main.PROFILE_STATE_SETTING]["profiles"]),
+            len(profile_state["profiles"]),
             2,
         )
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+
+    def test_profiles_with_high_ids_are_compacted_and_appointments_remapped(self):
+        snapshot = {
+            "appointments": [
+                {"id": "appointment-a", "profileId": "450000", "profileKey": "profile-a"},
+                {"id": "appointment-b", "profileId": "980000", "profileKey": "profile-b"},
+            ],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profiles": [
+                        {
+                            "id": "450000",
+                            "syncId": "profile-a",
+                            "members": [{"id": "member-a", "name": "Ana A", "cpf": "12345678900"}],
+                            "responsibleMemberId": "member-a",
+                        },
+                        {
+                            "id": "980000",
+                            "syncId": "profile-b",
+                            "members": [{"id": "member-b", "name": "Ana B", "cpf": "98765432100"}],
+                            "responsibleMemberId": "member-b",
+                        },
+                    ],
+                    "ghosts": [{
+                        "id": "ghost-a",
+                        "name": "Pessoa inativa",
+                        "cpf": "11122233344",
+                        "formerProfileId": "990000",
+                    }],
+                }
+            },
+        }
+
+        self.assertTrue(main.deduplicate_snapshot_profiles(snapshot))
+        profiles = snapshot["settings"][main.PROFILE_STATE_SETTING]["profiles"]
+        self.assertEqual([profile["id"] for profile in profiles], ["1", "2"])
+        self.assertEqual(snapshot["settings"][main.PROFILE_STATE_SETTING]["nextProfileId"], 3)
+        self.assertEqual(
+            {(record["profileId"], record["profileKey"]) for record in snapshot["appointments"]},
+            {("1", "profile-a"), ("2", "profile-b")},
+        )
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+
+    def test_migrated_profile_ids_remain_stable_with_gaps(self):
+        snapshot = {
+            "appointments": [
+                {"id": "appointment-a", "profileId": "2", "profileKey": "profile-a"},
+                {"id": "appointment-b", "profileId": "8", "profileKey": "profile-b"},
+            ],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profileIdMigrationVersion": main.PROFILE_ID_MIGRATION_VERSION,
+                    "nextProfileId": 10,
+                    "profiles": [
+                        {
+                            "id": "2",
+                            "syncId": "profile-a",
+                            "createdAt": "2025-01-01T00:00:00Z",
+                            "lastReminderAt": "",
+                            "members": [{"id": "member-a", "name": "Ana A", "cpf": "12345678900"}],
+                            "responsibleMemberId": "member-a",
+                        },
+                        {
+                            "id": "8",
+                            "syncId": "profile-b",
+                            "createdAt": "2025-01-02T00:00:00Z",
+                            "lastReminderAt": "",
+                            "members": [{"id": "member-b", "name": "Ana B", "cpf": "98765432100"}],
+                            "responsibleMemberId": "member-b",
+                        },
+                    ],
+                    "ghosts": [],
+                }
+            },
+        }
+
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+        profiles = snapshot["settings"][main.PROFILE_STATE_SETTING]["profiles"]
+        self.assertEqual([profile["id"] for profile in profiles], ["2", "8"])
+        self.assertEqual(snapshot["settings"][main.PROFILE_STATE_SETTING]["nextProfileId"], 10)
+        self.assertEqual(
+            [record["profileId"] for record in snapshot["appointments"]],
+            ["2", "8"],
+        )
+
+    def test_empty_profile_state_is_marked_migrated_once(self):
+        snapshot = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profiles": [],
+                    "ghosts": [],
+                }
+            },
+        }
+
+        self.assertTrue(main.deduplicate_snapshot_profiles(snapshot))
+        profile_state = snapshot["settings"][main.PROFILE_STATE_SETTING]
+        self.assertEqual(profile_state["profileIdMigrationVersion"], main.PROFILE_ID_MIGRATION_VERSION)
+        self.assertEqual(profile_state["nextProfileId"], 1)
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+
+    def test_legacy_client_state_cannot_repeat_id_migration(self):
+        snapshot = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "nextProfileId": 1,
+                    "profiles": [
+                        {
+                            "id": "2", "syncId": "profile-a",
+                            "members": [{"id": "member-a", "name": "Ana A", "cpf": "12345678900"}],
+                            "responsibleMemberId": "member-a", "lastReminderAt": "",
+                        },
+                        {
+                            "id": "8", "syncId": "profile-b",
+                            "members": [{"id": "member-b", "name": "Ana B", "cpf": "98765432100"}],
+                            "responsibleMemberId": "member-b", "lastReminderAt": "",
+                        },
+                    ],
+                    "ghosts": [],
+                }
+            },
+        }
+        migrated_reference = {
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profileIdMigrationVersion": main.PROFILE_ID_MIGRATION_VERSION,
+                    "nextProfileId": 10,
+                    "profiles": [],
+                    "ghosts": [],
+                }
+            }
+        }
+
+        main.preserve_profile_id_counter(snapshot, migrated_reference)
+
+        profile_state = snapshot["settings"][main.PROFILE_STATE_SETTING]
+        self.assertEqual(profile_state["profileIdMigrationVersion"], main.PROFILE_ID_MIGRATION_VERSION)
+        self.assertEqual(profile_state["nextProfileId"], 10)
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+        self.assertEqual([profile["id"] for profile in profile_state["profiles"]], ["2", "8"])
+
+    def test_unchanged_profiles_skip_deduplication_when_saving_and_syncing_attendance(self):
+        profile_state = {
+            "profiles": [{
+                "id": "1",
+                "syncId": "profile-a",
+                "members": [{"id": "member-a", "name": "Ana A", "cpf": "12345678900"}],
+                "responsibleMemberId": "member-a",
+            }],
+            "ghosts": [],
+        }
+        initial_snapshot = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {main.PROFILE_STATE_SETTING: profile_state},
+        }
+        self.store.save_local_snapshot(initial_snapshot, self.store.get_revision())
+
+        updated_snapshot = {
+            **initial_snapshot,
+            "appointments": [{
+                "id": "appointment-a",
+                "nome": "Ana A",
+                "cpf": "12345678900",
+                "profileId": "1",
+                "profileKey": "profile-a",
+            }],
+        }
+        with patch("main.deduplicate_snapshot_profiles", wraps=main.deduplicate_snapshot_profiles) as deduplicate:
+            self.store.save_local_snapshot(updated_snapshot, self.store.get_revision())
+            self.store.sync("peer-attendance", "attendance-sync", updated_snapshot, {})
+
+        deduplicate.assert_not_called()
 
     def test_server_startup_migrates_existing_duplicate_profiles(self):
         snapshot = {
@@ -386,7 +575,7 @@ class PeerStoreTests(unittest.TestCase):
             self.assertEqual(len(migrated["appointments"]), 2)
             self.assertEqual(
                 {(record["profileId"], record["profileKey"]) for record in migrated["appointments"]},
-                {("2", "profile-new")},
+                {("1", "profile-new")},
             )
         self.assertEqual(migrated_store.get_revision(), 3)
 
