@@ -81,6 +81,7 @@ MACHINE_EXPORT_VERSION = 1
 TECHNICAL_E2EE_SETTING = "cras-ouro-preto-technical-e2ee-v1"
 PROFILE_STATE_SETTING = "cras-ouro-preto-perfis-familiares-v1"
 PROFILE_ID_MIGRATION_VERSION = 1
+USER_SETTINGS_KEY = "cras-ouro-preto-usuarios-v1"
 
 PBKDF2_ITERATIONS = 200_000
 MOBILE_ACCESS_ITERATIONS = 600_000
@@ -573,6 +574,38 @@ def preserve_profile_id_counter(snapshot: dict, *source_snapshots: dict) -> None
         profile_state["nextProfileId"] = max(counters)
     if migration_completed:
         profile_state["profileIdMigrationVersion"] = PROFILE_ID_MIGRATION_VERSION
+
+
+def reconcile_user_credentials(
+    db: sqlite3.Connection, snapshot: dict, allow_deletions: bool = True
+) -> None:
+    settings = snapshot.get("settings")
+    if not isinstance(settings, dict) or USER_SETTINGS_KEY not in settings:
+        return
+    users = settings.get(USER_SETTINGS_KEY)
+    if not isinstance(users, list):
+        return
+    valid_users = {
+        user["id"]: user
+        for user in users
+        if isinstance(user, dict)
+        and isinstance(user.get("id"), str)
+        and user["id"]
+        and isinstance(user.get("name"), str)
+        and user["name"].strip()
+        and user.get("role") in VALID_USER_ROLES
+    }
+    valid_users[SYSTEM_ADMIN_USER_ID] = valid_users.get(SYSTEM_ADMIN_USER_ID, {})
+    credential_ids = db.execute("SELECT user_id FROM user_credentials").fetchall()
+    for row in credential_ids:
+        if allow_deletions and row[0] not in valid_users:
+            db.execute("DELETE FROM user_credentials WHERE user_id = ?", (row[0],))
+    for user_id, user in valid_users.items():
+        if user:
+            db.execute(
+                "UPDATE user_credentials SET display_name = ?, role = ? WHERE user_id = ?",
+                (user["name"].strip(), user["role"], user_id),
+            )
 
 
 def deduplicate_snapshot_profiles(snapshot: dict) -> bool:
@@ -1566,13 +1599,16 @@ class PeerStore:
                 snapshot_row = db.execute(
                     "SELECT payload FROM current_snapshot WHERE id = 1"
                 ).fetchone()
-                snapshot_users = (
-                    json.loads(snapshot_row[0])
-                    .get("settings", {})
-                    .get("cras-ouro-preto-usuarios-v1", [])
-                    if snapshot_row
-                    else []
+                snapshot_settings = (
+                    json.loads(snapshot_row[0]).get("settings", {})
+                    if snapshot_row else {}
                 )
+                user_registry_present = (
+                    isinstance(snapshot_settings, dict) and USER_SETTINGS_KEY in snapshot_settings
+                )
+                snapshot_users = snapshot_settings.get(USER_SETTINGS_KEY, [])
+                if user_registry_present and not isinstance(snapshot_users, list):
+                    raise ValueError("A lista de usuários do servidor está inválida.")
                 if not isinstance(snapshot_users, list):
                     snapshot_users = []
                 central_user = next(
@@ -1582,6 +1618,8 @@ class PeerStore:
                     ),
                     None,
                 )
+                if user_registry_present and not central_user:
+                    raise ValueError("Este usuário foi removido da lista do servidor central.")
                 if central_user:
                     display_name = central_user.get("name", display_name)
                     role = central_user.get("role", role)
@@ -2254,6 +2292,7 @@ class PeerStore:
                 preserve_profile_id_counter(valid_snapshot, current_snapshot)
                 if snapshot_profile_state(current_snapshot) != snapshot_profile_state(valid_snapshot):
                     deduplicate_snapshot_profiles(valid_snapshot)
+                reconcile_user_credentials(db, valid_snapshot, actor_role == "admin")
                 db.execute(
                     "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
                     (canonical(valid_snapshot),),
@@ -2328,6 +2367,7 @@ class PeerStore:
                 preserve_profile_id_counter(valid_snapshot, current_snapshot, valid_peer_base)
                 if snapshot_profile_state(current_snapshot) != snapshot_profile_state(valid_snapshot):
                     deduplicate_snapshot_profiles(valid_snapshot)
+                reconcile_user_credentials(db, valid_snapshot, actor_role == "admin")
                 payload = canonical(valid_snapshot)
                 db.execute(
                     "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
@@ -2483,23 +2523,8 @@ class PeerStore:
                     or snapshot_profile_state(merged) != snapshot_profile_state(remote)
                 ):
                     deduplicate_snapshot_profiles(merged)
-                central_users = merged["settings"].get("cras-ouro-preto-usuarios-v1", [])
-                if isinstance(central_users, list):
-                    profiles = {
-                        user["id"]: (user["name"], user["role"])
-                        for user in central_users
-                        if isinstance(user, dict)
-                        and isinstance(user.get("id"), str)
-                        and isinstance(user.get("name"), str)
-                        and isinstance(user.get("role"), str)
-                        and user.get("role") in VALID_USER_ROLES
-                    }
-                    for user_id, (display_name, role) in profiles.items():
-                        db.execute(
-                            "UPDATE user_credentials SET display_name = ?, role = ? WHERE user_id = ?",
-                            (display_name, role, user_id),
-                        )
                 validate_snapshot(merged)
+                reconcile_user_credentials(db, merged)
                 payload = canonical(merged)
                 db.execute(
                     "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
@@ -2600,6 +2625,11 @@ class PeerStore:
             if left is MISSING or right is MISSING:
                 return left is right
             return canonical(left) == canonical(right)
+        if collection == "settings" and path.startswith(f"{USER_SETTINGS_KEY}.") and base is not MISSING:
+            if local is MISSING and remote is not MISSING:
+                return MISSING if local_role == "admin" else remote
+            if remote is MISSING:
+                return MISSING
         if equal(local, remote):
             return remote
         if equal(local, base):

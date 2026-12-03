@@ -3175,6 +3175,14 @@
             ) {
                 const equal = (left, right) => left === missing || right === missing
                     ? left === right : syncValuesEqual(left, right);
+                if (collection === "settings"
+                    && path.startsWith(`settings/${STORAGE_USERS}/`)
+                    && base !== missing) {
+                    if (local === missing && remote !== missing) {
+                        return localRole === "admin" ? missing : remote;
+                    }
+                    if (remote === missing) return missing;
+                }
                 if (equal(local, remote)) return remote;
                 if (equal(local, base)) return remote;
                 if (equal(remote, base)) return local;

@@ -1259,6 +1259,125 @@ class PeerStoreTests(unittest.TestCase):
             "2026-01-02T10:00:00Z",
         )
 
+    def test_user_deletion_wins_over_remote_edit_and_revokes_server_credential(self):
+        admin = {
+            "id": main.SYSTEM_ADMIN_USER_ID,
+            "name": "adm.dev",
+            "role": "admin",
+            "color": "#244b3b",
+        }
+        deleted_user = {
+            "id": "duplicate-technician",
+            "name": "Técnica",
+            "role": "assistant",
+            "color": "#4b8061",
+        }
+        base = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.USER_SETTINGS_KEY: [admin, deleted_user],
+            },
+        }
+        self.store.save_local_snapshot(base, self.store.get_revision(), "admin")
+        self.store.accept_synced_snapshot(
+            "peer-delete-user", base, base, self.store.get_revision(), "admin"
+        )
+        credential = {
+            "salt": base64.b64encode(b"technician-salt!").decode("ascii"),
+            "hash": "c" * 64,
+        }
+        self.store.register_user_credential(
+            deleted_user["id"],
+            credential,
+            deleted_user["name"],
+            deleted_user["role"],
+        )
+        concurrent_edit = {
+            **base,
+            "settings": {
+                main.USER_SETTINGS_KEY: [
+                    admin,
+                    {**deleted_user, "color": "#527c9b"},
+                    {"id": "new-user", "name": "Nova Técnica", "role": "assistant", "color": "#9a6e8e"},
+                ],
+            },
+        }
+        self.store.save_local_snapshot(
+            concurrent_edit, self.store.get_revision(), "admin"
+        )
+        local_deletion = {
+            **base,
+            "settings": {main.USER_SETTINGS_KEY: [admin]},
+        }
+
+        result = self.store.sync(
+            "peer-delete-user",
+            "remove-duplicate-technician",
+            local_deletion,
+            {},
+            "admin",
+        )
+
+        users = result["snapshot"]["settings"][main.USER_SETTINGS_KEY]
+        self.assertEqual({user["id"] for user in users}, {main.SYSTEM_ADMIN_USER_ID, "new-user"})
+        self.assertIsNone(self.store.get_user_credential(deleted_user["id"]))
+        with self.assertRaisesRegex(ValueError, "removido"):
+            self.store.register_user_credential(
+                deleted_user["id"],
+                credential,
+                deleted_user["name"],
+                deleted_user["role"],
+            )
+        non_admin_merge = PeerStore.merge_settings(
+            base, local_deletion, concurrent_edit, "assistant", "admin"
+        )
+        self.assertIn(
+            deleted_user["id"],
+            {user["id"] for user in non_admin_merge[main.USER_SETTINGS_KEY]},
+        )
+
+    def test_local_user_list_removal_revokes_server_credential(self):
+        admin = {
+            "id": main.SYSTEM_ADMIN_USER_ID,
+            "name": "adm.dev",
+            "role": "admin",
+            "color": "#244b3b",
+        }
+        deleted_user = {
+            "id": "removed-technician",
+            "name": "Técnica removida",
+            "role": "assistant",
+            "color": "#4b8061",
+        }
+        initial = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {main.USER_SETTINGS_KEY: [admin, deleted_user]},
+        }
+        self.store.save_local_snapshot(initial, self.store.get_revision(), "admin")
+        credential = {
+            "salt": base64.b64encode(b"removed-salt-123").decode("ascii"),
+            "hash": "d" * 64,
+        }
+        self.store.register_user_credential(
+            deleted_user["id"], credential, deleted_user["name"], deleted_user["role"]
+        )
+        updated = {
+            **initial,
+            "settings": {main.USER_SETTINGS_KEY: [admin]},
+        }
+
+        self.store.save_local_snapshot(updated, self.store.get_revision(), "admin")
+
+        self.assertIsNone(self.store.get_user_credential(deleted_user["id"]))
+        with self.assertRaisesRegex(ValueError, "removido"):
+            self.store.register_user_credential(
+                deleted_user["id"], credential, deleted_user["name"], deleted_user["role"]
+            )
+
     def test_queue_authority_is_specific_to_assistance_and_cadastro(self):
         for queue, preferred_role, other_role in (
             ("assistencia", "assistant", "caseworker"),
