@@ -4118,8 +4118,8 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
                     button.addEventListener("click", () => {
                         const row = button.closest(".assistant-admin-row");
                         if (row.dataset.userId === SYSTEM_ADMIN_USER_ID) return;
-                        if (!window.confirm(`Remover o usuário “${row.querySelector("[data-user-name]").value}” da lista?`)) return;
                         row.remove();
+                        showToast("Usuário removido da lista. Clique em “Salvar alterações” para confirmar.");
                     });
                 });
             }
