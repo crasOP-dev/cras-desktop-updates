@@ -61,6 +61,7 @@ GITHUB_REPOSITORY = "crasOP-dev/cras-desktop-updates"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 UPDATE_ASSET_NAME = "CRAS-Desktop.exe"
 MAX_UPDATE_BYTES = 250 * 1024 * 1024
+FAILED_UPDATE_MARKER = "failed-update-version.txt"
 PORT = 8765
 MOBILE_PORT = 8766
 LOCAL_IPV4_NETWORKS = tuple(
@@ -172,6 +173,16 @@ def latest_release() -> dict | None:
         raise ValueError("A versão da publicação no GitHub está inválida.")
     if version_tuple(tag_name) <= version_tuple(app_version()):
         return None
+    try:
+        failed_version = (data_path() / FAILED_UPDATE_MARKER).read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        failed_version = ""
+    except OSError:
+        logging.exception("Não foi possível consultar a versão de atualização que falhou anteriormente.")
+        failed_version = ""
+    if failed_version == tag_name:
+        logging.warning("A versão %s falhou ao iniciar e não será reaplicada.", tag_name)
+        return None
 
     assets = release.get("assets")
     if not isinstance(assets, list):
@@ -237,21 +248,104 @@ def powershell_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def launch_update_helper(update_path: Path, executable_path: Path, process_id: int, directory: Path) -> None:
+def wait_for_update_preflight(status_path: Path, timeout: float = 40) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            status = status_path.read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            time.sleep(0.1)
+            continue
+        try:
+            if status_path.exists():
+                status_path.unlink()
+        except FileNotFoundError:
+            pass
+        if status == "ready":
+            return
+        if status.startswith("error:"):
+            raise RuntimeError(status[6:].strip() or "A nova versão falhou no teste de inicialização.")
+        raise RuntimeError("O processo de atualização retornou um estado inválido.")
+    raise RuntimeError("A nova versão não concluiu o teste de inicialização dentro do prazo.")
+
+
+def launch_update_helper(
+    update_path: Path,
+    executable_path: Path,
+    process_id: int,
+    directory: Path,
+    version: str,
+) -> Path:
     script_path = directory / "apply-update.ps1"
     log_path = directory / "update.log"
+    runtime_temp = directory / "runtime-temp"
+    failed_version_path = directory / FAILED_UPDATE_MARKER
+    attempt_id = uuid.uuid4().hex
+    preflight_marker = directory / f"update-ready-{attempt_id}.txt"
+    status_path = directory / f"update-status-{attempt_id}.txt"
     script = f"""$ErrorActionPreference = 'Stop'
 $appProcessId = {process_id}
 $source = {powershell_literal(str(update_path))}
 $target = {powershell_literal(str(executable_path))}
-$staged = "$target.update"
+$staged = "$target.update.exe"
 $backup = "$target.previous"
 $logPath = {powershell_literal(str(log_path))}
+$runtimeTemp = {powershell_literal(str(runtime_temp))}
+$preflightMarker = {powershell_literal(str(preflight_marker))}
+$statusPath = {powershell_literal(str(status_path))}
+$failedVersionPath = {powershell_literal(str(failed_version_path))}
+$version = {powershell_literal(version)}
+$newProcess = $null
+$preflightProcess = $null
+$preflightPassed = $false
 function Write-UpdateLog($message) {{
     Add-Content -LiteralPath $logPath -Encoding UTF8 -Value "$(Get-Date -Format o) $message"
 }}
 try {{
-    Write-UpdateLog "Aguardando o CRAS Desktop encerrar (PID $appProcessId)."
+    [System.IO.Directory]::CreateDirectory($runtimeTemp) | Out-Null
+    $env:TEMP = $runtimeTemp
+    $env:TMP = $runtimeTemp
+    $env:CRAS_UPDATE_PREFLIGHT_MARKER = $preflightMarker
+    if (Test-Path -LiteralPath $staged) {{
+        Remove-Item -LiteralPath $staged -Force
+    }}
+    Write-UpdateLog "Testando o runtime da atualização antes de substituir o aplicativo."
+    Copy-Item -LiteralPath $source -Destination $staged -Force
+    $preflightProcess = Start-Process -FilePath $staged -ArgumentList '--cras-update-preflight' `
+        -WorkingDirectory (Split-Path -Parent $target) -PassThru
+    $preflightDeadline = (Get-Date).AddSeconds(30)
+    $preflightReady = $false
+    while ((Get-Date) -lt $preflightDeadline) {{
+        if (Test-Path -LiteralPath $preflightMarker) {{
+            $preflightReady = $true
+            break
+        }}
+        if (-not (Get-Process -Id $preflightProcess.Id -ErrorAction SilentlyContinue)) {{ break }}
+        Start-Sleep -Milliseconds 500
+    }}
+    if (-not $preflightReady) {{
+        if (Get-Process -Id $preflightProcess.Id -ErrorAction SilentlyContinue) {{
+            Stop-Process -Id $preflightProcess.Id -Force -ErrorAction SilentlyContinue
+        }}
+        $failure = "O runtime Python da atualização não iniciou. O aplicativo atual foi mantido."
+        Write-UpdateLog $failure
+        Set-Content -LiteralPath $statusPath -Value "error:$failure" -Encoding utf8
+        Remove-Item -LiteralPath $staged, $source -Force -ErrorAction SilentlyContinue
+        return
+    }}
+    Wait-Process -Id $preflightProcess.Id -Timeout 10 -ErrorAction SilentlyContinue
+    if (Get-Process -Id $preflightProcess.Id -ErrorAction SilentlyContinue) {{
+        Stop-Process -Id $preflightProcess.Id -Force -ErrorAction SilentlyContinue
+        $failure = "O teste do runtime não encerrou corretamente. O aplicativo atual foi mantido."
+        Write-UpdateLog $failure
+        Set-Content -LiteralPath $statusPath -Value "error:$failure" -Encoding utf8
+        Remove-Item -LiteralPath $staged, $source, $preflightMarker -Force -ErrorAction SilentlyContinue
+        return
+    }}
+    $preflightPassed = $true
+    Set-Content -LiteralPath $statusPath -Value 'ready' -Encoding ascii
+    Remove-Item -LiteralPath $preflightMarker -Force -ErrorAction SilentlyContinue
+    Write-UpdateLog "Teste do runtime aprovado. Aguardando o CRAS Desktop encerrar (PID $appProcessId)."
     if (Get-Process -Id $appProcessId -ErrorAction SilentlyContinue) {{
         Wait-Process -Id $appProcessId -Timeout 120
     }}
@@ -262,11 +356,6 @@ try {{
     if (Test-Path -LiteralPath $backup) {{
         Remove-Item -LiteralPath $backup -Force
     }}
-    if (Test-Path -LiteralPath $staged) {{
-        Remove-Item -LiteralPath $staged -Force
-    }}
-    Write-UpdateLog "Preparando o executável atualizado."
-    Copy-Item -LiteralPath $source -Destination $staged -Force
     $replaced = $false
     if (Test-Path -LiteralPath $target) {{
         $lastError = $null
@@ -292,12 +381,38 @@ try {{
         throw "Não foi possível instalar o executável atualizado."
     }}
     Write-UpdateLog "Executável substituído. Abrindo a nova versão."
+    [System.IO.Directory]::CreateDirectory($runtimeTemp) | Out-Null
+    $env:TEMP = $runtimeTemp
+    $env:TMP = $runtimeTemp
     $newProcess = Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru
     if (-not $newProcess) {{
         throw "O Windows não confirmou a abertura da nova versão."
     }}
-    Write-UpdateLog "Nova versão iniciada (PID $($newProcess.Id))."
+    $deadline = (Get-Date).AddSeconds(30)
+    $ready = $false
+    $lastStartupError = "O servidor local não iniciou dentro do prazo."
+    while ((Get-Date) -lt $deadline) {{
+        try {{
+            $request = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:{PORT}/api/info")
+            $request.Timeout = 1000
+            $response = $request.GetResponse()
+            $ready = $response.StatusCode -eq [System.Net.HttpStatusCode]::OK
+            $response.Close()
+            if ($ready) {{ break }}
+        }} catch {{
+            $lastStartupError = $_.Exception.Message
+        }}
+        if (-not (Get-Process -Id $newProcess.Id -ErrorAction SilentlyContinue)) {{ break }}
+        Start-Sleep -Milliseconds 500
+    }}
+    if (-not $ready) {{
+        throw "A nova versão não iniciou corretamente: $lastStartupError"
+    }}
+    Write-UpdateLog "Nova versão iniciou e respondeu no servidor local (PID $($newProcess.Id))."
     Write-UpdateLog "Atualização concluída."
+    if (Test-Path -LiteralPath $failedVersionPath) {{
+        Remove-Item -LiteralPath $failedVersionPath -Force
+    }}
     try {{
         Remove-Item -LiteralPath $backup, $source -Force
     }} catch {{
@@ -306,16 +421,41 @@ try {{
 }} catch {{
     $failure = $_.Exception.Message
     Write-UpdateLog "Falha na atualização: $failure"
+    if (-not $preflightPassed) {{
+        if ($preflightProcess -and (Get-Process -Id $preflightProcess.Id -ErrorAction SilentlyContinue)) {{
+            Stop-Process -Id $preflightProcess.Id -Force -ErrorAction SilentlyContinue
+        }}
+        Set-Content -LiteralPath $statusPath -Value "error:$failure" -Encoding utf8 -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $staged, $source, $preflightMarker -Force -ErrorAction SilentlyContinue
+        return
+    }}
+    if ($newProcess -and (Get-Process -Id $newProcess.Id -ErrorAction SilentlyContinue)) {{
+        Stop-Process -Id $newProcess.Id -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $newProcess.Id -Timeout 10 -ErrorAction SilentlyContinue
+    }}
     if (Test-Path -LiteralPath $backup) {{
-        if (Test-Path -LiteralPath $target) {{
+        $originalProcess = Get-Process -Id $appProcessId -ErrorAction SilentlyContinue
+        if ((Test-Path -LiteralPath $target) -and ($null -eq $originalProcess)) {{
             Remove-Item -LiteralPath $target -Force
         }}
         Move-Item -LiteralPath $backup -Destination $target -Force
         Write-UpdateLog "A versão anterior foi restaurada."
     }}
+    try {{
+        [System.IO.Directory]::CreateDirectory($runtimeTemp) | Out-Null
+        $env:TEMP = $runtimeTemp
+        $env:TMP = $runtimeTemp
+        Set-Content -LiteralPath $failedVersionPath -Value $version -Encoding ascii
+        if (Test-Path -LiteralPath $target) {{
+            $previousProcess = Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru
+            Write-UpdateLog "Versão anterior reaberta (PID $($previousProcess.Id))."
+        }}
+    }} catch {{
+        Write-UpdateLog "Não foi possível reabrir a versão anterior: $($_.Exception.Message)"
+    }}
     Add-Type -AssemblyName System.Windows.Forms
     [System.Windows.Forms.MessageBox]::Show(
-        "A atualização não foi concluída. O CRAS Desktop anterior foi mantido, quando possível.`n`n$failure`n`nRegistro: $logPath",
+        "A atualização não iniciou corretamente. A versão anterior foi restaurada e reaberta, quando possível.`n`n$failure`n`nRegistro: $logPath",
         "CRAS Desktop",
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Error
@@ -337,6 +477,7 @@ try {{
         stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
+    return status_path
 
 
 def check_for_update() -> bool:
@@ -364,9 +505,12 @@ def check_for_update() -> bool:
     try:
         directory = data_path()
         update_path = download_update(release, directory)
-        launch_update_helper(update_path, Path(sys.executable), os.getpid(), directory)
+        status_path = launch_update_helper(
+            update_path, Path(sys.executable), os.getpid(), directory, release["version"]
+        )
+        wait_for_update_preflight(status_path)
         return True
-    except (HTTPError, URLError, OSError, ValueError, UnicodeError) as error:
+    except (HTTPError, URLError, OSError, RuntimeError, ValueError, UnicodeError) as error:
         logging.exception("Não foi possível instalar a atualização.")
         root = tkinter.Tk()
         root.withdraw()
@@ -3963,9 +4107,14 @@ class CRASRequestHandler(BaseHTTPRequestHandler):
                     return
                 directory = data_path()
                 update_path = download_update(release, directory)
-                launch_update_helper(update_path, Path(sys.executable), os.getpid(), directory)
+                status_path = launch_update_helper(
+                    update_path, Path(sys.executable), os.getpid(), directory, release["version"]
+                )
+                wait_for_update_preflight(status_path)
                 self.send_json(200, {"success": True, "message": "Atualização baixada. O aplicativo será reiniciado em instantes..."}, self.headers.get("Origin"))
                 threading.Timer(1.5, lambda: os._exit(0)).start()
+            except RuntimeError as error:
+                self.send_json(503, {"error": str(error)}, self.headers.get("Origin"))
             except Exception as error:
                 logging.exception("Falha ao aplicar atualização solicitada pela interface.")
                 self.send_json(500, {"error": str(error)}, self.headers.get("Origin"))
@@ -4326,4 +4475,10 @@ def main() -> None:
             mobile_server.server_close()
         central_advertiser.close()
 if __name__ == "__main__":
-    main()
+    if "--cras-update-preflight" in sys.argv:
+        marker = os.environ.get("CRAS_UPDATE_PREFLIGHT_MARKER")
+        if not marker:
+            raise RuntimeError("O marcador de teste da atualização não foi configurado.")
+        Path(marker).write_text("ready", encoding="ascii")
+    else:
+        main()

@@ -303,14 +303,15 @@ O atualizador verifica o GitHub ao abrir o executável e valida os downloads
 com SHA-256. Ao detectar uma nova versão, oferece **Atualizar** ou **Atualizar
 daqui a 10 minutos**; sem resposta por 3 minutos, inicia automaticamente. A
 instalação espera o término das operações em andamento, substitui somente o
-executável e reabre o sistema. A conexão HTTPS usa o repositório de certificados
+executável e reabre o sistema. Antes de substituir o arquivo atual, a nova
+versão testa o runtime Python em uma pasta temporária própria do aplicativo;
+se esse teste falhar, o aplicativo atual continua aberto. Depois da troca, a
+nova versão também precisa responder no servidor local para a atualização ser
+considerada concluída. Se essa inicialização falhar, a versão anterior é
+restaurada e reaberta. A conexão HTTPS usa o repositório de certificados
 confiáveis do Windows para respeitar certificados corporativos instalados no
-sistema. Se a troca do executável falhar, consulte
-`%LOCALAPPDATA%\CRAS-Desktop\update.log`. A correção do instalador precisa ser
-publicada em uma nova release; computadores cuja atualização anterior falhou
-podem precisar instalar essa primeira versão corrigida manualmente: feche o
-aplicativo, substitua o executável existente pelo arquivo oficial mantendo o
-nome e a pasta, e então abra-o novamente.
+sistema. Consulte `%LOCALAPPDATA%\CRAS-Desktop\update.log` para ver o
+diagnóstico.
 
 O ícone do executável Windows usa `app-icon.ico`, com os mesmos desenhos e
 cores de `app-icon.svg`; atualize os dois arquivos quando a identidade visual

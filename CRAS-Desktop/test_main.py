@@ -35,6 +35,7 @@ from main import (
     latest_release,
     require_compatible_sync_version,
     verify_update_checksum,
+    wait_for_update_preflight,
     validate_chat_message,
     user_authentication_proof,
     version_tuple,
@@ -74,7 +75,9 @@ class VersionTests(unittest.TestCase):
             update_path.write_bytes(b"updated binary")
 
             with patch("main.subprocess.Popen") as mocked_popen:
-                launch_update_helper(update_path, executable_path, 1234, directory)
+                status_path = launch_update_helper(
+                    update_path, executable_path, 1234, directory, "v2.0.7"
+                )
 
             script_path = directory / "apply-update.ps1"
             self.assertTrue(script_path.read_bytes().startswith(b"\xef\xbb\xbf"))
@@ -85,10 +88,31 @@ class VersionTests(unittest.TestCase):
                 "Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru",
                 script,
             )
-            self.assertIn("Nova versão iniciada (PID", script)
+            self.assertIn("$env:TEMP = $runtimeTemp", script)
+            self.assertIn("$env:TMP = $runtimeTemp", script)
+            self.assertIn("--cras-update-preflight", script)
+            self.assertIn("Testando o runtime da atualização antes de substituir o aplicativo.", script)
+            self.assertIn(str(status_path), script)
+            self.assertIn("O aplicativo atual foi mantido.", script)
+            self.assertIn("http://127.0.0.1:8765/api/info", script)
+            self.assertIn("Nova versão iniciou e respondeu no servidor local", script)
             self.assertIn("A versão anterior foi restaurada.", script)
+            self.assertIn("failed-update-version.txt", script)
+            self.assertIn("Versão anterior reaberta (PID", script)
             self.assertIn(str(directory / "update.log"), script)
             self.assertEqual(mocked_popen.call_args.args[0][-1], str(script_path))
+
+    def test_update_preflight_reports_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            status_path = Path(temporary_directory) / "update-status.txt"
+            status_path.write_text("ready", encoding="ascii")
+            wait_for_update_preflight(status_path, timeout=1)
+            self.assertFalse(status_path.exists())
+
+            status_path.write_text("error:runtime DLL failed", encoding="ascii")
+            with self.assertRaisesRegex(RuntimeError, "runtime DLL failed"):
+                wait_for_update_preflight(status_path, timeout=1)
+            self.assertFalse(status_path.exists())
 
     def test_declining_startup_update_does_not_download_or_launch(self):
         root = Mock()
@@ -164,8 +188,10 @@ class VersionTests(unittest.TestCase):
         response.__exit__ = Mock(return_value=False)
         response.read.return_value = json.dumps(release_payload).encode("utf-8")
 
-        with patch("main.urlopen", return_value=response) as mocked_urlopen, patch(
-            "main.app_version", return_value="1.1.1"
+        with tempfile.TemporaryDirectory() as temporary_directory, patch(
+            "main.urlopen", return_value=response
+        ) as mocked_urlopen, patch("main.app_version", return_value="1.1.1"), patch(
+            "main.data_path", return_value=Path(temporary_directory)
         ):
             release = latest_release()
 
@@ -176,6 +202,22 @@ class VersionTests(unittest.TestCase):
         )
         context = mocked_urlopen.call_args.kwargs["context"]
         self.assertIsInstance(context, truststore.SSLContext)
+
+    def test_failed_release_version_is_not_offered_again(self):
+        release_payload = {"tag_name": "v9.9.9"}
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps(release_payload).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            Path(temporary_directory, main.FAILED_UPDATE_MARKER).write_text(
+                "v9.9.9", encoding="ascii"
+            )
+            with patch("main.urlopen", return_value=response), patch(
+                "main.app_version", return_value="9.9.8"
+            ), patch("main.data_path", return_value=Path(temporary_directory)):
+                self.assertIsNone(latest_release())
 
 
 class PeerStoreTests(unittest.TestCase):
