@@ -301,18 +301,34 @@ $preflightPassed = $false
 function Write-UpdateLog($message) {{
     Add-Content -LiteralPath $logPath -Encoding UTF8 -Value "$(Get-Date -Format o) $message"
 }}
+function Start-CrasProcess($path, $arguments = '') {{
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $path
+    $startInfo.WorkingDirectory = Split-Path -Parent $target
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    if ($arguments) {{
+        $startInfo.Arguments = $arguments
+    }}
+    $startInfo.EnvironmentVariables['TEMP'] = $runtimeTemp
+    $startInfo.EnvironmentVariables['TMP'] = $runtimeTemp
+    $startInfo.EnvironmentVariables['TMPDIR'] = $runtimeTemp
+    $startInfo.EnvironmentVariables['CRAS_UPDATE_PREFLIGHT_MARKER'] = $preflightMarker
+    return [System.Diagnostics.Process]::Start($startInfo)
+}}
 try {{
     [System.IO.Directory]::CreateDirectory($runtimeTemp) | Out-Null
     $env:TEMP = $runtimeTemp
     $env:TMP = $runtimeTemp
+    $env:TMPDIR = $runtimeTemp
     $env:CRAS_UPDATE_PREFLIGHT_MARKER = $preflightMarker
     if (Test-Path -LiteralPath $staged) {{
         Remove-Item -LiteralPath $staged -Force
     }}
     Write-UpdateLog "Testando o runtime da atualização antes de substituir o aplicativo."
     Copy-Item -LiteralPath $source -Destination $staged -Force
-    $preflightProcess = Start-Process -FilePath $staged -ArgumentList '--cras-update-preflight' `
-        -WorkingDirectory (Split-Path -Parent $target) -PassThru
+    Write-UpdateLog "Executando o teste prévio em $runtimeTemp."
+    $preflightProcess = Start-CrasProcess $staged '--cras-update-preflight'
     $preflightDeadline = (Get-Date).AddSeconds(30)
     $preflightReady = $false
     while ((Get-Date) -lt $preflightDeadline) {{
@@ -384,7 +400,9 @@ try {{
     [System.IO.Directory]::CreateDirectory($runtimeTemp) | Out-Null
     $env:TEMP = $runtimeTemp
     $env:TMP = $runtimeTemp
-    $newProcess = Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru
+    $env:TMPDIR = $runtimeTemp
+    Write-UpdateLog "Iniciando a nova versão com diretório temporário isolado: $runtimeTemp."
+    $newProcess = Start-CrasProcess $target
     if (-not $newProcess) {{
         throw "O Windows não confirmou a abertura da nova versão."
     }}
@@ -445,9 +463,10 @@ try {{
         [System.IO.Directory]::CreateDirectory($runtimeTemp) | Out-Null
         $env:TEMP = $runtimeTemp
         $env:TMP = $runtimeTemp
+        $env:TMPDIR = $runtimeTemp
         Set-Content -LiteralPath $failedVersionPath -Value $version -Encoding ascii
         if (Test-Path -LiteralPath $target) {{
-            $previousProcess = Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru
+            $previousProcess = Start-CrasProcess $target
             Write-UpdateLog "Versão anterior reaberta (PID $($previousProcess.Id))."
         }}
     }} catch {{

@@ -84,10 +84,14 @@ class VersionTests(unittest.TestCase):
             script = script_path.read_text(encoding="utf-8-sig")
             self.assertIn("[System.IO.File]::Replace($staged, $target, $backup)", script)
             self.assertIn("Move-Item -LiteralPath $staged -Destination $target", script)
-            self.assertIn(
-                "Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru",
-                script,
-            )
+            self.assertIn("function Start-CrasProcess($path, $arguments = '')", script)
+            self.assertIn("$startInfo.UseShellExecute = $false", script)
+            self.assertIn("$startInfo.EnvironmentVariables['TEMP'] = $runtimeTemp", script)
+            self.assertIn("$startInfo.EnvironmentVariables['TMP'] = $runtimeTemp", script)
+            self.assertIn("$startInfo.EnvironmentVariables['TMPDIR'] = $runtimeTemp", script)
+            self.assertIn("$preflightProcess = Start-CrasProcess $staged '--cras-update-preflight'", script)
+            self.assertIn("$newProcess = Start-CrasProcess $target", script)
+            self.assertIn("$previousProcess = Start-CrasProcess $target", script)
             self.assertIn("$env:TEMP = $runtimeTemp", script)
             self.assertIn("$env:TMP = $runtimeTemp", script)
             self.assertIn("--cras-update-preflight", script)
