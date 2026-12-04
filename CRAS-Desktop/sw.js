@@ -1,4 +1,4 @@
-const CACHE_NAME = "cras-mobile-shell-v9";
+const CACHE_NAME = "cras-mobile-shell-v10";
 const APP_SHELL = [
     "/",
     "/CRAS.html",

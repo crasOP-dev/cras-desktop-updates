@@ -280,9 +280,10 @@ pesquisa rápida também localiza por nome, CPF, telefone, endereço, técnico o
 encaminhamento. Os botões de ação rápida no painel de atendimentos oferecem
 acesso às filas e ao formulário.
 
-O botão **Personalizar painel** permite escolher quais ações, indicadores e
-filas aparecem e alterar sua ordem. A configuração é salva localmente por
-usuário e dispositivo, sem sincronização com o servidor; **Restaurar padrão**
+O ícone de folha com lápis abre a personalização do painel. Escolha quais ações,
+indicadores e filas aparecem; arraste cada item pela alça para mudar sua ordem
+ou use os controles **Subir** e **Descer**. A configuração é salva localmente
+por usuário e dispositivo, sem sincronização com o servidor; **Restaurar padrão**
 reaplica todos os itens. A disponibilidade de cada fila ainda respeita as
 permissões do perfil. O tutorial, aberto pelo botão de ajuda, explica as tarefas
 de cada função, a personalização, a solução de falhas comuns e as atualizações.

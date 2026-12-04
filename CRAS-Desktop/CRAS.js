@@ -309,6 +309,7 @@
             const queueDashboardsHome = queueDashboards?.parentElement || null;
             let dashboardLayout = createDefaultDashboardLayout();
             let dashboardLayoutDraft = null;
+            let dashboardDragState = null;
             const historySuggestionElements = {
                 nome: document.getElementById("name-history-suggestions"),
                 cpf: document.getElementById("cpf-history-suggestions"),
@@ -516,6 +517,13 @@
                     const widget = DASHBOARD_WIDGETS.find(item => item.id === widgetId);
                     if (!widget) return "";
                     return `<li data-dashboard-customizer-widget="${widget.id}">
+                        <button class="dashboard-customizer-drag" type="button" data-dashboard-drag="${widget.id}"
+                            aria-label="Arrastar ${widget.label} para reorganizar" title="Arraste para reorganizar">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"
+                                stroke-linecap="round" aria-hidden="true">
+                                <path d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01" />
+                            </svg>
+                        </button>
                         <label><input type="checkbox" data-dashboard-visible="${widget.id}" ${visibleWidgets.has(widget.id) ? "checked" : ""}> <span>${widget.label}</span></label>
                         <div class="dashboard-customizer-move">
                             <button class="button-secondary" type="button" data-dashboard-move="up" data-widget-id="${widget.id}" aria-label="Mover ${widget.label} para cima" ${index === 0 ? "disabled" : ""}>Subir</button>
@@ -942,7 +950,8 @@
                     : "green";
                 document.body.style.zoom = ["1", "1.1", "1.2", "1.3"].includes(String(preferences.fontScale)) ? String(preferences.fontScale) : "1";
                 document.body.classList.toggle("hide-hints", !preferences.showHints);
-                document.querySelector("meta[name='theme-color']").content = preferences.darkMode ? "#141d18" : "#f1f6fa";
+                document.querySelector("meta[name='theme-color']").content =
+                    getComputedStyle(document.body).getPropertyValue("--theme-surface").trim();
                 document.getElementById("theme-toggle").checked = Boolean(preferences.darkMode);
                 document.getElementById("contrast-toggle").checked = Boolean(preferences.highContrast);
                 document.getElementById("motion-toggle").checked = Boolean(preferences.reduceMotion);
@@ -5289,35 +5298,43 @@ async function saveImportedStorage(records, importedPeople, importedRoutes, impo
 
             function renderDashboard() {
                 const today = dateKey(new Date());
-                const todaysAppointments = appointments.filter(record => dateKey(record.createdAt) === today);
                 document.getElementById("dashboard-date").textContent = new Intl.DateTimeFormat("pt-BR", { dateStyle: "full" }).format(new Date(`${today}T12:00:00`));
-                const services = todaysAppointments.flatMap(record =>
-                    getRecordServices(record).map(service => ({ record, service })));
-                document.getElementById("total-count").textContent = String(services.length);
                 const queueCounts = { done: 0, active: 0, waiting: 0 };
-                services.forEach(({ service }) => {
-                    const queueTypes = service.queueTags
-                        .map(tag => tag === QUEUE_TAGS.cadastro ? "cadastro"
-                            : tag === QUEUE_TAGS.assistencia ? "assistencia" : "")
-                        .filter(Boolean);
-                    if (!queueTypes.length) return;
-                    const states = queueTypes.map(type => getServiceState(service, type));
-                    if (states.every(state => state.finished === true)) queueCounts.done += 1;
-                    else if (states.some(state => state.started === true && state.finished !== true)) queueCounts.active += 1;
-                    else queueCounts.waiting += 1;
-                });
-                document.getElementById("queue-done-count").textContent = String(queueCounts.done);
-                document.getElementById("queue-active-count").textContent = String(queueCounts.active);
-                document.getElementById("queue-waiting-count").textContent = String(queueCounts.waiting);
+                let totalServices = 0;
                 const dashboardUsers = users.filter(user =>
                     user.id !== SYSTEM_ADMIN_USER_ID
                     && user.role !== "reception" && user.role !== "intern" && user.role !== "caseworker");
                 const counts = Object.fromEntries(dashboardUsers.map(user => [user.id, 0]));
-                services.forEach(({ record, service }) => {
-                    getCreditedMembers(service, record).forEach(member => {
-                        if (Object.hasOwn(counts, member.id)) counts[member.id] += 1;
+                appointments.forEach(record => {
+                    if (dateKey(record.createdAt) !== today) return;
+                    getRecordServices(record).forEach(service => {
+                        totalServices += 1;
+                        let queueTypeCount = 0;
+                        let allFinished = true;
+                        let hasActiveQueue = false;
+                        service.queueTags.forEach(tag => {
+                            const type = tag === QUEUE_TAGS.cadastro ? "cadastro"
+                                : tag === QUEUE_TAGS.assistencia ? "assistencia" : null;
+                            if (!type) return;
+                            queueTypeCount += 1;
+                            const state = getServiceState(service, type);
+                            if (state.finished !== true) allFinished = false;
+                            if (state.started === true && state.finished !== true) hasActiveQueue = true;
+                        });
+                        if (queueTypeCount) {
+                            if (allFinished) queueCounts.done += 1;
+                            else if (hasActiveQueue) queueCounts.active += 1;
+                            else queueCounts.waiting += 1;
+                        }
+                        getCreditedMembers(service, record).forEach(member => {
+                            if (Object.hasOwn(counts, member.id)) counts[member.id] += 1;
+                        });
                     });
                 });
+                document.getElementById("total-count").textContent = String(totalServices);
+                document.getElementById("queue-done-count").textContent = String(queueCounts.done);
+                document.getElementById("queue-active-count").textContent = String(queueCounts.active);
+                document.getElementById("queue-waiting-count").textContent = String(queueCounts.waiting);
                 document.getElementById("assistant-stats").innerHTML = dashboardUsers.map(user =>
                     `<div class="assistant-stat" style="--assistant-color:${escapeHtml(user.color)}"><span>${escapeHtml(user.name)}</span><strong>${counts[user.id] || 0}</strong></div>`
                 ).join("");
@@ -10659,7 +10676,56 @@ ${columnWidths}
                 else visible.delete(widgetId);
                 dashboardLayoutDraft.visible = [...visible];
             });
-            document.getElementById("dashboard-customizer-list").addEventListener("click", event => {
+            const dashboardCustomizerList = document.getElementById("dashboard-customizer-list");
+            dashboardCustomizerList.addEventListener("pointerdown", event => {
+                const handle = event.target.closest("[data-dashboard-drag]");
+                if (!handle || !dashboardLayoutDraft || event.button !== 0) return;
+                const item = handle.closest("[data-dashboard-customizer-widget]");
+                if (!item) return;
+                dashboardDragState = {
+                    pointerId: event.pointerId,
+                    widgetId: item.dataset.dashboardCustomizerWidget,
+                    handle
+                };
+                handle.setPointerCapture(event.pointerId);
+                item.classList.add("is-dragging");
+                event.preventDefault();
+            });
+            dashboardCustomizerList.addEventListener("pointermove", event => {
+                if (!dashboardDragState || dashboardDragState.pointerId !== event.pointerId) return;
+                const draggedItem = dashboardCustomizerList.querySelector(
+                    `[data-dashboard-customizer-widget="${dashboardDragState.widgetId}"]`
+                );
+                const targetItem = document.elementFromPoint(event.clientX, event.clientY)
+                    ?.closest("[data-dashboard-customizer-widget]");
+                if (!draggedItem || !targetItem || targetItem === draggedItem) return;
+                const targetBounds = targetItem.getBoundingClientRect();
+                const insertBefore = event.clientY < targetBounds.top + targetBounds.height / 2;
+                dashboardCustomizerList.insertBefore(
+                    draggedItem,
+                    insertBefore ? targetItem : targetItem.nextElementSibling
+                );
+            });
+            const finishDashboardDrag = (event, commit) => {
+                if (!dashboardDragState || dashboardDragState.pointerId !== event.pointerId) return;
+                const { widgetId, handle } = dashboardDragState;
+                dashboardDragState = null;
+                if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+                if (!commit) {
+                    renderDashboardCustomizer();
+                    return;
+                }
+                dashboardLayoutDraft.order = [...dashboardCustomizerList.querySelectorAll(
+                    "[data-dashboard-customizer-widget]"
+                )].map(item => item.dataset.dashboardCustomizerWidget);
+                renderDashboardCustomizer();
+                document.getElementById("dashboard-customizer-status").textContent =
+                    "Ordem alterada. Salve para aplicar.";
+                dashboardCustomizerList.querySelector(`[data-dashboard-drag="${widgetId}"]`)?.focus();
+            };
+            dashboardCustomizerList.addEventListener("pointerup", event => finishDashboardDrag(event, true));
+            dashboardCustomizerList.addEventListener("pointercancel", event => finishDashboardDrag(event, false));
+            dashboardCustomizerList.addEventListener("click", event => {
                 const moveButton = event.target.closest("[data-dashboard-move]");
                 if (!moveButton || !dashboardLayoutDraft) return;
                 const index = dashboardLayoutDraft.order.indexOf(moveButton.dataset.widgetId);

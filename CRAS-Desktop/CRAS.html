@@ -125,9 +125,8 @@
                         aria-expanded="false" aria-controls="accessibility-menu" title="Configurações">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" />
-                            <path
-                                d="m19.4 15 .1.1a1.8 1.8 0 1 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3.1 1.3v.2a1.8 1.8 0 1 1-3.6 0v-.2a1.8 1.8 0 0 0-3.1-1.3l-.1.1a1.8 1.8 0 1 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-1.3-3.1h-.2a1.8 1.8 0 1 1 0-3.6h.2a1.8 1.8 0 0 0 1.3-3.1l-.1-.1a1.8 1.8 0 1 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3.1-1.3v-.2a1.8 1.8 0 1 1 3.6 0v.2a1.8 1.8 0 0 0 3.1 1.3l.1-.1a1.8 1.8 0 1 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 1.3 3.1h.2a1.8 1.8 0 1 1 0 3.6h-.2a1.8 1.8 0 0 0-1.3 3.1Z" />
+                            <path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z" />
+                            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.8 3.1-.2-.1a1.7 1.7 0 0 0-1.8 0l-.2.1h-3.6v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8 0l-.2.1-3.1-1.8.1-.2a1.7 1.7 0 0 0 0-1.8 1.7 1.7 0 0 0-1.5-1H4v-3.6h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0 0-1.8l-.1-.2 1.8-3.1.2.1a1.7 1.7 0 0 0 1.8 0 1.7 1.7 0 0 0 1-1.5V3h3.6v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8 0l.2-.1 3.1 1.8-.1.2a1.7 1.7 0 0 0 0 1.8 1.7 1.7 0 0 0 1.5 1h.2V13h-.2a1.7 1.7 0 0 0-1.5 1Z" />
                         </svg>
                     </button>
                     <section class="accessibility-menu" id="accessibility-menu" aria-label="Opções de acessibilidade"
@@ -449,27 +448,76 @@
     <main>
         <div class="main-tabs-bar">
             <div class="main-tabs" role="tablist" aria-label="Módulos do sistema">
-                <button class="main-tab" id="queues-tab" type="button" role="tab" aria-selected="false"
-                    aria-controls="queues-panel" hidden>Filas de atendimento</button>
-                <button class="main-tab" id="technical-session-tab" type="button" role="tab" aria-selected="false"
-                    aria-controls="technical-session-panel" hidden>Atendimento em curso</button>
-                <button class="main-tab" id="attendance-tab" type="button" role="tab" aria-selected="true"
-                    aria-controls="attendance-panel">Atendimentos</button>
-                <button class="main-tab" id="profiles-tab" type="button" role="tab" aria-selected="false"
-                    aria-controls="profiles-panel">Perfis familiares</button>
-                <button class="main-tab" id="pending-profiles-tab" type="button" role="tab" aria-selected="false"
-                    aria-controls="pending-profiles-panel" hidden>Pendências de inatividade</button>
-                <button class="main-tab" id="paa-tab" type="button" role="tab" aria-selected="false"
-                    aria-controls="paa-panel" hidden>PAA</button>
+                <button class="main-tab" id="queues-tab" type="button" role="tab" aria-label="Filas de atendimento"
+                    title="Filas de atendimento" aria-selected="false" aria-controls="queues-panel" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M4 5h16v14H4zM4 11h4l2 3h4l2-3h4" />
+                    </svg>
+                    <span class="main-tab-label">Filas de atendimento</span>
+                </button>
+                <button class="main-tab" id="technical-session-tab" type="button" role="tab"
+                    aria-label="Atendimento em curso" title="Atendimento em curso" aria-selected="false"
+                    aria-controls="technical-session-panel" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M6 4h12v16H6zM9 8h6M9 12h6M9 16h3" />
+                    </svg>
+                    <span class="main-tab-label">Atendimento em curso</span>
+                </button>
+                <button class="main-tab" id="attendance-tab" type="button" role="tab" aria-label="Atendimentos"
+                    title="Atendimentos" aria-selected="true" aria-controls="attendance-panel">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="4" y="5" width="16" height="15" rx="2" />
+                        <path d="M8 3v4m8-4v4M4 10h16" />
+                    </svg>
+                    <span class="main-tab-label">Atendimentos</span>
+                </button>
+                <button class="main-tab" id="profiles-tab" type="button" role="tab" aria-label="Perfis familiares"
+                    title="Perfis familiares" aria-selected="false" aria-controls="profiles-panel">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="9" cy="8" r="3" />
+                        <path d="M3.5 19c.5-3.5 2.3-5.2 5.5-5.2s5 1.7 5.5 5.2m2-8a3 3 0 1 0 0-6m1 8c2.2.5 3.4 2.2 3.6 5" />
+                    </svg>
+                    <span class="main-tab-label">Perfis familiares</span>
+                </button>
+                <button class="main-tab" id="pending-profiles-tab" type="button" role="tab"
+                    aria-label="Pendências de inatividade" title="Pendências de inatividade" aria-selected="false"
+                    aria-controls="pending-profiles-panel" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9" />
+                        <path d="M12 7v5l3 2" />
+                    </svg>
+                    <span class="main-tab-label">Pendências de inatividade</span>
+                </button>
+                <button class="main-tab" id="paa-tab" type="button" role="tab" aria-label="PAA" title="PAA"
+                    aria-selected="false" aria-controls="paa-panel" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M4 19V5m0 14h16" />
+                        <path d="m7 15 4-4 3 2 5-6" />
+                    </svg>
+                    <span class="main-tab-label">PAA</span>
+                </button>
             </div>
-            <button class="button-secondary dashboard-customize-toggle" id="dashboard-customize-toggle"
-                type="button" aria-expanded="false" aria-controls="dashboard-customizer" hidden>Personalizar painel</button>
+            <button class="icon-button dashboard-customize-toggle" id="dashboard-customize-toggle"
+                type="button" aria-label="Personalizar painel" title="Personalizar painel" aria-expanded="false"
+                aria-controls="dashboard-customizer" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M13 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
+                    <path d="M16 3.5a2.1 2.1 0 0 1 3 3L11 14.5 7 16l1.5-4Z" />
+                </svg>
+            </button>
         </div>
         <section class="panel dashboard-customizer" id="dashboard-customizer" aria-labelledby="dashboard-customizer-title" hidden>
             <div class="dashboard-customizer-head">
                 <div>
                     <h2 id="dashboard-customizer-title" tabindex="-1">Personalizar painel</h2>
-                    <p>Escolha os itens e a ordem em que aparecem. A configuração vale para seu usuário neste dispositivo.</p>
+                    <p>Escolha os itens e arraste pela alça para mudar a ordem. Se preferir, use os controles Subir e Descer. A configuração vale para seu usuário neste dispositivo.</p>
                 </div>
                 <button class="button-secondary" id="dashboard-customizer-close" type="button">Fechar</button>
             </div>
