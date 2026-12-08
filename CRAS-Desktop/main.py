@@ -83,6 +83,8 @@ TECHNICAL_E2EE_SETTING = "cras-ouro-preto-technical-e2ee-v1"
 PROFILE_STATE_SETTING = "cras-ouro-preto-perfis-familiares-v1"
 PROFILE_ID_MIGRATION_VERSION = 1
 USER_SETTINGS_KEY = "cras-ouro-preto-usuarios-v1"
+PROFILE_INACTIVITY_SETTING = "cras-ouro-preto-prazo-inatividade-v1"
+PREFERENCES_SETTING = "cras-ouro-preto-preferencias-v1"
 
 PBKDF2_ITERATIONS = 200_000
 MOBILE_ACCESS_ITERATIONS = 600_000
@@ -1704,6 +1706,12 @@ class PeerStore:
                     "exportedAt": exported_at,
                     "revision": revision,
                     "appointments": machine_export_value(snapshot["appointments"]),
+                    "profileState": machine_export_value(
+                        snapshot["settings"].get(PROFILE_STATE_SETTING)
+                        if snapshot["settings"].get(PROFILE_STATE_SETTING) is not None
+                        else {"profiles": [], "ghosts": []}
+                    ),
+                    "inactivityYears": snapshot["settings"].get(PROFILE_INACTIVITY_SETTING, 5),
                     "people": [
                         {
                             key: machine_export_value(value)
@@ -2108,12 +2116,16 @@ class PeerStore:
             "exportedAt": datetime.now(timezone.utc).isoformat(),
             "appointments": snapshot["appointments"],
             "people": snapshot["people"],
+            "technicalE2EE": settings.get(TECHNICAL_E2EE_SETTING),
+            "preferences": settings.get(PREFERENCES_SETTING, {}),
             "routes": settings.get("cras-ouro-preto-encaminhamentos-v1", []),
             "routeQueueTags": settings.get("cras-ouro-preto-encaminhamento-filas-v1", {}),
             "nationalities": settings.get("cras-ouro-preto-nacionalidades-v1", []),
             "assistants": settings.get("cras-ouro-preto-assistentes-v1", []),
             "users": settings.get("cras-ouro-preto-usuarios-v1", []),
             "paaRecords": snapshot["paaRecords"],
+            "profileState": settings.get(PROFILE_STATE_SETTING, {"profiles": [], "ghosts": []}),
+            "inactivityYears": settings.get(PROFILE_INACTIVITY_SETTING, 5),
         }
         temporary_archive = directory / f".{backup_name}.tmp"
         try:

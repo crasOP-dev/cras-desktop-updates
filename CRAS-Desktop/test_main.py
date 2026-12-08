@@ -35,6 +35,7 @@ from main import (
     latest_release,
     require_compatible_sync_version,
     verify_update_checksum,
+    wait_for_update_preflight,
     validate_chat_message,
     user_authentication_proof,
     version_tuple,
@@ -74,21 +75,48 @@ class VersionTests(unittest.TestCase):
             update_path.write_bytes(b"updated binary")
 
             with patch("main.subprocess.Popen") as mocked_popen:
-                launch_update_helper(update_path, executable_path, 1234, directory)
+                status_path = launch_update_helper(
+                    update_path, executable_path, 1234, directory, "v2.0.7"
+                )
 
             script_path = directory / "apply-update.ps1"
             self.assertTrue(script_path.read_bytes().startswith(b"\xef\xbb\xbf"))
             script = script_path.read_text(encoding="utf-8-sig")
             self.assertIn("[System.IO.File]::Replace($staged, $target, $backup)", script)
             self.assertIn("Move-Item -LiteralPath $staged -Destination $target", script)
-            self.assertIn(
-                "Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru",
-                script,
-            )
-            self.assertIn("Nova versão iniciada (PID", script)
+            self.assertIn("function Start-CrasProcess($path, $arguments = '')", script)
+            self.assertIn("$startInfo.UseShellExecute = $false", script)
+            self.assertIn("$startInfo.EnvironmentVariables['TEMP'] = $runtimeTemp", script)
+            self.assertIn("$startInfo.EnvironmentVariables['TMP'] = $runtimeTemp", script)
+            self.assertIn("$startInfo.EnvironmentVariables['TMPDIR'] = $runtimeTemp", script)
+            self.assertIn("$preflightProcess = Start-CrasProcess $staged '--cras-update-preflight'", script)
+            self.assertIn("$newProcess = Start-CrasProcess $target", script)
+            self.assertIn("$previousProcess = Start-CrasProcess $target", script)
+            self.assertIn("$env:TEMP = $runtimeTemp", script)
+            self.assertIn("$env:TMP = $runtimeTemp", script)
+            self.assertIn("--cras-update-preflight", script)
+            self.assertIn("Testando o runtime da atualização antes de substituir o aplicativo.", script)
+            self.assertIn(str(status_path), script)
+            self.assertIn("O aplicativo atual foi mantido.", script)
+            self.assertIn("http://127.0.0.1:8765/api/info", script)
+            self.assertIn("Nova versão iniciou e respondeu no servidor local", script)
             self.assertIn("A versão anterior foi restaurada.", script)
+            self.assertIn("failed-update-version.txt", script)
+            self.assertIn("Versão anterior reaberta (PID", script)
             self.assertIn(str(directory / "update.log"), script)
             self.assertEqual(mocked_popen.call_args.args[0][-1], str(script_path))
+
+    def test_update_preflight_reports_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            status_path = Path(temporary_directory) / "update-status.txt"
+            status_path.write_text("ready", encoding="ascii")
+            wait_for_update_preflight(status_path, timeout=1)
+            self.assertFalse(status_path.exists())
+
+            status_path.write_text("error:runtime DLL failed", encoding="ascii")
+            with self.assertRaisesRegex(RuntimeError, "runtime DLL failed"):
+                wait_for_update_preflight(status_path, timeout=1)
+            self.assertFalse(status_path.exists())
 
     def test_declining_startup_update_does_not_download_or_launch(self):
         root = Mock()
@@ -164,8 +192,10 @@ class VersionTests(unittest.TestCase):
         response.__exit__ = Mock(return_value=False)
         response.read.return_value = json.dumps(release_payload).encode("utf-8")
 
-        with patch("main.urlopen", return_value=response) as mocked_urlopen, patch(
-            "main.app_version", return_value="1.1.1"
+        with tempfile.TemporaryDirectory() as temporary_directory, patch(
+            "main.urlopen", return_value=response
+        ) as mocked_urlopen, patch("main.app_version", return_value="1.1.1"), patch(
+            "main.data_path", return_value=Path(temporary_directory)
         ):
             release = latest_release()
 
@@ -177,6 +207,22 @@ class VersionTests(unittest.TestCase):
         context = mocked_urlopen.call_args.kwargs["context"]
         self.assertIsInstance(context, truststore.SSLContext)
 
+    def test_failed_release_version_is_not_offered_again(self):
+        release_payload = {"tag_name": "v9.9.9"}
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps(release_payload).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            Path(temporary_directory, main.FAILED_UPDATE_MARKER).write_text(
+                "v9.9.9", encoding="ascii"
+            )
+            with patch("main.urlopen", return_value=response), patch(
+                "main.app_version", return_value="9.9.8"
+            ), patch("main.data_path", return_value=Path(temporary_directory)):
+                self.assertIsNone(latest_release())
+
 
 class PeerStoreTests(unittest.TestCase):
     def setUp(self):
@@ -186,6 +232,398 @@ class PeerStoreTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_duplicate_profiles_merge_by_identity_and_keep_all_history(self):
+        snapshot = {
+            "appointments": [
+                {"id": "appointment-a", "profileId": "8", "profileKey": "profile-a"},
+                {"id": "appointment-b", "profileId": "12", "profileKey": "profile-b"},
+                {"id": "appointment-c", "profileId": "20", "profileKey": "profile-c"},
+            ],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profiles": {
+                        "profile-a": {
+                            "id": "12",
+                            "syncId": "profile-a",
+                            "createdAt": "2025-01-01T00:00:00Z",
+                            "members": [{
+                                "id": "member-a",
+                                "name": "Pessoa Exemplo",
+                                "cpf": "123.456.789-00",
+                            }],
+                            "responsibleMemberId": "member-a",
+                        },
+                        "profile-b": {
+                            "id": "8",
+                            "syncId": "profile-b",
+                            "createdAt": "2024-01-01T00:00:00Z",
+                            "members": [{
+                                "id": "member-b",
+                                "name": "Pessoa Exemplo",
+                                "cpf": "12345678900",
+                            }],
+                            "responsibleMemberId": "member-b",
+                        },
+                        "profile-c": {
+                            "id": "20",
+                            "syncId": "profile-c",
+                            "members": [
+                                {
+                                    "id": "member-c",
+                                    "name": "Pessoa Exemplo",
+                                    "cpf": "12345678900",
+                                },
+                                {
+                                    "id": "member-d",
+                                    "name": "Familiar Exemplo",
+                                    "cpf": "98765432100",
+                                },
+                            ],
+                            "responsibleMemberId": "member-c",
+                        },
+                        "profile-distinct": {
+                            "id": "21",
+                            "syncId": "profile-distinct",
+                            "members": [{
+                                "id": "member-other",
+                                "name": "Pessoa Exemplo",
+                                "cpf": "11122233344",
+                            }],
+                            "responsibleMemberId": "member-other",
+                        },
+                    },
+                    "ghosts": {
+                        "ghost-active": {
+                            "id": "ghost-active",
+                            "name": "Pessoa Exemplo",
+                            "cpf": "12345678900",
+                        },
+                        "ghost-duplicate": {
+                            "id": "ghost-duplicate",
+                            "name": "Fantasma",
+                            "cpf": "55555555555",
+                        },
+                        "ghost-copy": {
+                            "id": "ghost-copy",
+                            "name": "Fantasma",
+                            "cpf": "55555555555",
+                        },
+                    },
+                }
+            },
+        }
+
+        self.assertTrue(main.deduplicate_snapshot_profiles(snapshot))
+        profile_state = snapshot["settings"][main.PROFILE_STATE_SETTING]
+        profiles = profile_state["profiles"]
+
+        self.assertEqual(len(profiles), 2)
+        canonical_profile = profiles["profile-b"]
+        self.assertEqual(canonical_profile["id"], "1")
+        self.assertEqual(profiles["profile-distinct"]["id"], "2")
+        self.assertEqual(len(canonical_profile["members"]), 2)
+        self.assertEqual(canonical_profile["responsibleMemberId"], "member-b")
+        self.assertEqual(
+            {(record["profileId"], record["profileKey"]) for record in snapshot["appointments"]},
+            {("1", "profile-b")},
+        )
+        self.assertEqual(set(profile_state["ghosts"]), {"ghost-duplicate"})
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+        self.assertEqual(len(snapshot["appointments"]), 3)
+
+    def test_profiles_with_same_name_and_different_cpfs_are_not_merged(self):
+        snapshot = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profiles": {
+                        "profile-one": {
+                            "id": "1",
+                            "syncId": "profile-one",
+                            "members": [{"id": "one", "name": "Ana Silva", "cpf": "12345678900"}],
+                            "responsibleMemberId": "one",
+                            "lastReminderAt": "",
+                        },
+                        "profile-two": {
+                            "id": "2",
+                            "syncId": "profile-two",
+                            "members": [{"id": "two", "name": "Ana Silva", "cpf": "98765432100"}],
+                            "responsibleMemberId": "two",
+                            "lastReminderAt": "",
+                        },
+                    },
+                    "ghosts": {},
+                }
+            },
+        }
+
+        self.assertTrue(main.deduplicate_snapshot_profiles(snapshot))
+        profile_state = snapshot["settings"][main.PROFILE_STATE_SETTING]
+        self.assertEqual(profile_state["profileIdMigrationVersion"], main.PROFILE_ID_MIGRATION_VERSION)
+        self.assertEqual(profile_state["nextProfileId"], 3)
+        self.assertEqual(
+            len(profile_state["profiles"]),
+            2,
+        )
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+
+    def test_profiles_with_high_ids_are_compacted_and_appointments_remapped(self):
+        snapshot = {
+            "appointments": [
+                {"id": "appointment-a", "profileId": "450000", "profileKey": "profile-a"},
+                {"id": "appointment-b", "profileId": "980000", "profileKey": "profile-b"},
+            ],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profiles": [
+                        {
+                            "id": "450000",
+                            "syncId": "profile-a",
+                            "members": [{"id": "member-a", "name": "Ana A", "cpf": "12345678900"}],
+                            "responsibleMemberId": "member-a",
+                        },
+                        {
+                            "id": "980000",
+                            "syncId": "profile-b",
+                            "members": [{"id": "member-b", "name": "Ana B", "cpf": "98765432100"}],
+                            "responsibleMemberId": "member-b",
+                        },
+                    ],
+                    "ghosts": [{
+                        "id": "ghost-a",
+                        "name": "Pessoa inativa",
+                        "cpf": "11122233344",
+                        "formerProfileId": "990000",
+                    }],
+                }
+            },
+        }
+
+        self.assertTrue(main.deduplicate_snapshot_profiles(snapshot))
+        profiles = snapshot["settings"][main.PROFILE_STATE_SETTING]["profiles"]
+        self.assertEqual([profile["id"] for profile in profiles], ["1", "2"])
+        self.assertEqual(snapshot["settings"][main.PROFILE_STATE_SETTING]["nextProfileId"], 3)
+        self.assertEqual(
+            {(record["profileId"], record["profileKey"]) for record in snapshot["appointments"]},
+            {("1", "profile-a"), ("2", "profile-b")},
+        )
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+
+    def test_migrated_profile_ids_remain_stable_with_gaps(self):
+        snapshot = {
+            "appointments": [
+                {"id": "appointment-a", "profileId": "2", "profileKey": "profile-a"},
+                {"id": "appointment-b", "profileId": "8", "profileKey": "profile-b"},
+            ],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profileIdMigrationVersion": main.PROFILE_ID_MIGRATION_VERSION,
+                    "nextProfileId": 10,
+                    "profiles": [
+                        {
+                            "id": "2",
+                            "syncId": "profile-a",
+                            "createdAt": "2025-01-01T00:00:00Z",
+                            "lastReminderAt": "",
+                            "members": [{"id": "member-a", "name": "Ana A", "cpf": "12345678900"}],
+                            "responsibleMemberId": "member-a",
+                        },
+                        {
+                            "id": "8",
+                            "syncId": "profile-b",
+                            "createdAt": "2025-01-02T00:00:00Z",
+                            "lastReminderAt": "",
+                            "members": [{"id": "member-b", "name": "Ana B", "cpf": "98765432100"}],
+                            "responsibleMemberId": "member-b",
+                        },
+                    ],
+                    "ghosts": [],
+                }
+            },
+        }
+
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+        profiles = snapshot["settings"][main.PROFILE_STATE_SETTING]["profiles"]
+        self.assertEqual([profile["id"] for profile in profiles], ["2", "8"])
+        self.assertEqual(snapshot["settings"][main.PROFILE_STATE_SETTING]["nextProfileId"], 10)
+        self.assertEqual(
+            [record["profileId"] for record in snapshot["appointments"]],
+            ["2", "8"],
+        )
+
+    def test_empty_profile_state_is_marked_migrated_once(self):
+        snapshot = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profiles": [],
+                    "ghosts": [],
+                }
+            },
+        }
+
+        self.assertTrue(main.deduplicate_snapshot_profiles(snapshot))
+        profile_state = snapshot["settings"][main.PROFILE_STATE_SETTING]
+        self.assertEqual(profile_state["profileIdMigrationVersion"], main.PROFILE_ID_MIGRATION_VERSION)
+        self.assertEqual(profile_state["nextProfileId"], 1)
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+
+    def test_legacy_client_state_cannot_repeat_id_migration(self):
+        snapshot = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "nextProfileId": 1,
+                    "profiles": [
+                        {
+                            "id": "2", "syncId": "profile-a",
+                            "members": [{"id": "member-a", "name": "Ana A", "cpf": "12345678900"}],
+                            "responsibleMemberId": "member-a", "lastReminderAt": "",
+                        },
+                        {
+                            "id": "8", "syncId": "profile-b",
+                            "members": [{"id": "member-b", "name": "Ana B", "cpf": "98765432100"}],
+                            "responsibleMemberId": "member-b", "lastReminderAt": "",
+                        },
+                    ],
+                    "ghosts": [],
+                }
+            },
+        }
+        migrated_reference = {
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profileIdMigrationVersion": main.PROFILE_ID_MIGRATION_VERSION,
+                    "nextProfileId": 10,
+                    "profiles": [],
+                    "ghosts": [],
+                }
+            }
+        }
+
+        main.preserve_profile_id_counter(snapshot, migrated_reference)
+
+        profile_state = snapshot["settings"][main.PROFILE_STATE_SETTING]
+        self.assertEqual(profile_state["profileIdMigrationVersion"], main.PROFILE_ID_MIGRATION_VERSION)
+        self.assertEqual(profile_state["nextProfileId"], 10)
+        self.assertFalse(main.deduplicate_snapshot_profiles(snapshot))
+        self.assertEqual([profile["id"] for profile in profile_state["profiles"]], ["2", "8"])
+
+    def test_unchanged_profiles_skip_deduplication_when_saving_and_syncing_attendance(self):
+        profile_state = {
+            "profiles": [{
+                "id": "1",
+                "syncId": "profile-a",
+                "members": [{"id": "member-a", "name": "Ana A", "cpf": "12345678900"}],
+                "responsibleMemberId": "member-a",
+            }],
+            "ghosts": [],
+        }
+        initial_snapshot = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {main.PROFILE_STATE_SETTING: profile_state},
+        }
+        self.store.save_local_snapshot(initial_snapshot, self.store.get_revision())
+
+        updated_snapshot = {
+            **initial_snapshot,
+            "appointments": [{
+                "id": "appointment-a",
+                "nome": "Ana A",
+                "cpf": "12345678900",
+                "profileId": "1",
+                "profileKey": "profile-a",
+            }],
+        }
+        with patch("main.deduplicate_snapshot_profiles", wraps=main.deduplicate_snapshot_profiles) as deduplicate:
+            self.store.save_local_snapshot(updated_snapshot, self.store.get_revision())
+            self.store.sync("peer-attendance", "attendance-sync", updated_snapshot, {})
+
+        deduplicate.assert_not_called()
+
+    def test_server_startup_migrates_existing_duplicate_profiles(self):
+        snapshot = {
+            "appointments": [
+                {"id": "appointment-old", "profileId": "2", "profileKey": "profile-old"},
+                {"id": "appointment-new", "profileId": "7", "profileKey": "profile-new"},
+            ],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.PROFILE_STATE_SETTING: {
+                    "profiles": {
+                        "profile-old": {
+                            "id": "7",
+                            "syncId": "profile-old",
+                            "members": [{
+                                "id": "member-old",
+                                "name": "Pessoa Exemplo",
+                                "cpf": "12345678900",
+                            }],
+                            "responsibleMemberId": "member-old",
+                            "lastReminderAt": "",
+                        },
+                        "profile-new": {
+                            "id": "2",
+                            "syncId": "profile-new",
+                            "members": [{
+                                "id": "member-new",
+                                "name": "Pessoa Exemplo",
+                                "cpf": "12345678900",
+                            }],
+                            "responsibleMemberId": "member-new",
+                            "lastReminderAt": "",
+                        },
+                    },
+                    "ghosts": {},
+                }
+            },
+        }
+        with closing(self.store.connect()) as db:
+            with db:
+                db.execute(
+                    "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
+                    (main.canonical(snapshot),),
+                )
+                db.execute(
+                    "INSERT INTO peer_bases (peer_id, payload) VALUES (?, ?)",
+                    ("peer-with-duplicates", main.canonical(snapshot)),
+                )
+
+        migrated_store = PeerStore(self.store.path)
+        with closing(migrated_store.connect()) as db:
+            current = json.loads(db.execute(
+                "SELECT payload FROM current_snapshot WHERE id = 1"
+            ).fetchone()[0])
+            peer_base = json.loads(db.execute(
+                "SELECT payload FROM peer_bases WHERE peer_id = ?",
+                ("peer-with-duplicates",),
+            ).fetchone()[0])
+
+        for migrated in (current, peer_base):
+            profile_state = migrated["settings"][main.PROFILE_STATE_SETTING]
+            self.assertEqual(len(profile_state["profiles"]), 1)
+            self.assertEqual(len(migrated["appointments"]), 2)
+            self.assertEqual(
+                {(record["profileId"], record["profileKey"]) for record in migrated["appointments"]},
+                {("1", "profile-new")},
+            )
+        self.assertEqual(migrated_store.get_revision(), 3)
 
     def test_reception_observation_is_bounded_text(self):
         snapshot = {
@@ -702,6 +1140,22 @@ class PeerStoreTests(unittest.TestCase):
                     "passwordCredential": {"hash": "secret-hash"},
                 }],
                 "syncToken": "secret-token",
+                main.PROFILE_STATE_SETTING: {
+                    "profileIdMigrationVersion": main.PROFILE_ID_MIGRATION_VERSION,
+                    "nextProfileId": 2,
+                    "profiles": [{
+                        "id": "1",
+                        "syncId": "profile-1",
+                        "members": [{
+                            "id": "member-1",
+                            "name": "Pessoa do Perfil",
+                            "cpf": "12345678900",
+                        }],
+                        "responsibleMemberId": "member-1",
+                    }],
+                    "ghosts": [],
+                },
+                main.PROFILE_INACTIVITY_SETTING: 4,
             },
         }
 
@@ -712,6 +1166,8 @@ class PeerStoreTests(unittest.TestCase):
         self.assertEqual(exported["version"], main.MACHINE_EXPORT_VERSION)
         self.assertEqual(exported["appointments"][0]["service"], {"route": "Cadastro Único"})
         self.assertEqual(exported["paaRecords"], snapshot["paaRecords"])
+        self.assertEqual(exported["profileState"], snapshot["settings"][main.PROFILE_STATE_SETTING])
+        self.assertEqual(exported["inactivityYears"], 4)
         self.assertEqual(exported["people"][0]["id"], 1)
         self.assertEqual(exported["people"][0]["name"], "Pessoa atendida")
         self.assertNotIn("key", exported["people"][0])
@@ -866,6 +1322,125 @@ class PeerStoreTests(unittest.TestCase):
             record["routeServices"][0]["states"]["assistencia"]["startedAt"],
             "2026-01-02T10:00:00Z",
         )
+
+    def test_user_deletion_wins_over_remote_edit_and_revokes_server_credential(self):
+        admin = {
+            "id": main.SYSTEM_ADMIN_USER_ID,
+            "name": "adm.dev",
+            "role": "admin",
+            "color": "#244b3b",
+        }
+        deleted_user = {
+            "id": "duplicate-technician",
+            "name": "Técnica",
+            "role": "assistant",
+            "color": "#4b8061",
+        }
+        base = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {
+                main.USER_SETTINGS_KEY: [admin, deleted_user],
+            },
+        }
+        self.store.save_local_snapshot(base, self.store.get_revision(), "admin")
+        self.store.accept_synced_snapshot(
+            "peer-delete-user", base, base, self.store.get_revision(), "admin"
+        )
+        credential = {
+            "salt": base64.b64encode(b"technician-salt!").decode("ascii"),
+            "hash": "c" * 64,
+        }
+        self.store.register_user_credential(
+            deleted_user["id"],
+            credential,
+            deleted_user["name"],
+            deleted_user["role"],
+        )
+        concurrent_edit = {
+            **base,
+            "settings": {
+                main.USER_SETTINGS_KEY: [
+                    admin,
+                    {**deleted_user, "color": "#527c9b"},
+                    {"id": "new-user", "name": "Nova Técnica", "role": "assistant", "color": "#9a6e8e"},
+                ],
+            },
+        }
+        self.store.save_local_snapshot(
+            concurrent_edit, self.store.get_revision(), "admin"
+        )
+        local_deletion = {
+            **base,
+            "settings": {main.USER_SETTINGS_KEY: [admin]},
+        }
+
+        result = self.store.sync(
+            "peer-delete-user",
+            "remove-duplicate-technician",
+            local_deletion,
+            {},
+            "admin",
+        )
+
+        users = result["snapshot"]["settings"][main.USER_SETTINGS_KEY]
+        self.assertEqual({user["id"] for user in users}, {main.SYSTEM_ADMIN_USER_ID, "new-user"})
+        self.assertIsNone(self.store.get_user_credential(deleted_user["id"]))
+        with self.assertRaisesRegex(ValueError, "removido"):
+            self.store.register_user_credential(
+                deleted_user["id"],
+                credential,
+                deleted_user["name"],
+                deleted_user["role"],
+            )
+        non_admin_merge = PeerStore.merge_settings(
+            base, local_deletion, concurrent_edit, "assistant", "admin"
+        )
+        self.assertIn(
+            deleted_user["id"],
+            {user["id"] for user in non_admin_merge[main.USER_SETTINGS_KEY]},
+        )
+
+    def test_local_user_list_removal_revokes_server_credential(self):
+        admin = {
+            "id": main.SYSTEM_ADMIN_USER_ID,
+            "name": "adm.dev",
+            "role": "admin",
+            "color": "#244b3b",
+        }
+        deleted_user = {
+            "id": "removed-technician",
+            "name": "Técnica removida",
+            "role": "assistant",
+            "color": "#4b8061",
+        }
+        initial = {
+            "appointments": [],
+            "people": [],
+            "paaRecords": [],
+            "settings": {main.USER_SETTINGS_KEY: [admin, deleted_user]},
+        }
+        self.store.save_local_snapshot(initial, self.store.get_revision(), "admin")
+        credential = {
+            "salt": base64.b64encode(b"removed-salt-123").decode("ascii"),
+            "hash": "d" * 64,
+        }
+        self.store.register_user_credential(
+            deleted_user["id"], credential, deleted_user["name"], deleted_user["role"]
+        )
+        updated = {
+            **initial,
+            "settings": {main.USER_SETTINGS_KEY: [admin]},
+        }
+
+        self.store.save_local_snapshot(updated, self.store.get_revision(), "admin")
+
+        self.assertIsNone(self.store.get_user_credential(deleted_user["id"]))
+        with self.assertRaisesRegex(ValueError, "removido"):
+            self.store.register_user_credential(
+                deleted_user["id"], credential, deleted_user["name"], deleted_user["role"]
+            )
 
     def test_queue_authority_is_specific_to_assistance_and_cadastro(self):
         for queue, preferred_role, other_role in (
@@ -1069,7 +1644,27 @@ class PeerStoreTests(unittest.TestCase):
                 "createdAt": "2026-01-02T10:00:00Z",
             }],
             "paaRecords": [],
-            "settings": {"cras-ouro-preto-encaminhamentos-v1": ["Cadastro Único"]},
+            "settings": {
+                "cras-ouro-preto-encaminhamentos-v1": ["Cadastro Único"],
+                main.PROFILE_STATE_SETTING: {
+                    "profileIdMigrationVersion": main.PROFILE_ID_MIGRATION_VERSION,
+                    "nextProfileId": 2,
+                    "profiles": [{
+                        "id": "1",
+                        "syncId": "profile-1",
+                        "createdAt": "2026-01-02T10:00:00Z",
+                        "members": [{
+                            "id": "member-1",
+                            "name": "Pessoa Preservada",
+                            "cpf": "12345678900",
+                        }],
+                        "responsibleMemberId": "member-1",
+                    }],
+                    "ghosts": [],
+                },
+                main.PROFILE_INACTIVITY_SETTING: 4,
+                main.PREFERENCES_SETTING: {"darkMode": True},
+            },
         }
         self.store.save_local_snapshot(snapshot, self.store.get_revision())
         self.store.set_principal(True)
@@ -1083,6 +1678,9 @@ class PeerStoreTests(unittest.TestCase):
         self.assertEqual(backup["appointments"], snapshot["appointments"])
         self.assertEqual(backup["people"], snapshot["people"])
         self.assertEqual(backup["routes"], ["Cadastro Único"])
+        self.assertEqual(backup["profileState"], snapshot["settings"][main.PROFILE_STATE_SETTING])
+        self.assertEqual(backup["inactivityYears"], 4)
+        self.assertEqual(backup["preferences"], {"darkMode": True})
         self.assertEqual(backup_path.parent.name, "backups")
 
     def test_auto_backup_status_reports_latest_backup_and_enabled_state(self):
@@ -2153,7 +2751,7 @@ class LocalAppRequestTests(unittest.TestCase):
 
         handler.do_GET()
 
-        self.assertIn(b"cras-mobile-shell-v9", handler.wfile.getvalue())
+        self.assertIn(b"cras-mobile-shell-v10", handler.wfile.getvalue())
         self.assertIn(b'"/CRAS.css"', handler.wfile.getvalue())
         self.assertIn(b'"/CRAS.js"', handler.wfile.getvalue())
         handler.send_header.assert_any_call("Content-Type", "application/javascript; charset=utf-8")
