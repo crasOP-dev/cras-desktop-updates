@@ -61,6 +61,7 @@ GITHUB_REPOSITORY = "crasOP-dev/cras-desktop-updates"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 UPDATE_ASSET_NAME = "CRAS-Desktop.exe"
 MAX_UPDATE_BYTES = 250 * 1024 * 1024
+FAILED_UPDATE_MARKER = "failed-update-version.txt"
 PORT = 8765
 MOBILE_PORT = 8766
 LOCAL_IPV4_NETWORKS = tuple(
@@ -79,6 +80,9 @@ CENTRAL_SERVICE_TYPE = "_cras-central._tcp.local."
 MACHINE_EXPORT_FORMAT = "cras-ouro-preto-machine-export"
 MACHINE_EXPORT_VERSION = 1
 TECHNICAL_E2EE_SETTING = "cras-ouro-preto-technical-e2ee-v1"
+PROFILE_STATE_SETTING = "cras-ouro-preto-perfis-familiares-v1"
+PROFILE_ID_MIGRATION_VERSION = 1
+USER_SETTINGS_KEY = "cras-ouro-preto-usuarios-v1"
 
 PBKDF2_ITERATIONS = 200_000
 MOBILE_ACCESS_ITERATIONS = 600_000
@@ -169,6 +173,16 @@ def latest_release() -> dict | None:
         raise ValueError("A versão da publicação no GitHub está inválida.")
     if version_tuple(tag_name) <= version_tuple(app_version()):
         return None
+    try:
+        failed_version = (data_path() / FAILED_UPDATE_MARKER).read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        failed_version = ""
+    except OSError:
+        logging.exception("Não foi possível consultar a versão de atualização que falhou anteriormente.")
+        failed_version = ""
+    if failed_version == tag_name:
+        logging.warning("A versão %s falhou ao iniciar e não será reaplicada.", tag_name)
+        return None
 
     assets = release.get("assets")
     if not isinstance(assets, list):
@@ -234,21 +248,120 @@ def powershell_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def launch_update_helper(update_path: Path, executable_path: Path, process_id: int, directory: Path) -> None:
+def wait_for_update_preflight(status_path: Path, timeout: float = 40) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            status = status_path.read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            time.sleep(0.1)
+            continue
+        try:
+            if status_path.exists():
+                status_path.unlink()
+        except FileNotFoundError:
+            pass
+        if status == "ready":
+            return
+        if status.startswith("error:"):
+            raise RuntimeError(status[6:].strip() or "A nova versão falhou no teste de inicialização.")
+        raise RuntimeError("O processo de atualização retornou um estado inválido.")
+    raise RuntimeError("A nova versão não concluiu o teste de inicialização dentro do prazo.")
+
+
+def launch_update_helper(
+    update_path: Path,
+    executable_path: Path,
+    process_id: int,
+    directory: Path,
+    version: str,
+) -> Path:
     script_path = directory / "apply-update.ps1"
     log_path = directory / "update.log"
+    runtime_temp = directory / "runtime-temp"
+    failed_version_path = directory / FAILED_UPDATE_MARKER
+    attempt_id = uuid.uuid4().hex
+    preflight_marker = directory / f"update-ready-{attempt_id}.txt"
+    status_path = directory / f"update-status-{attempt_id}.txt"
     script = f"""$ErrorActionPreference = 'Stop'
 $appProcessId = {process_id}
 $source = {powershell_literal(str(update_path))}
 $target = {powershell_literal(str(executable_path))}
-$staged = "$target.update"
+$staged = "$target.update.exe"
 $backup = "$target.previous"
 $logPath = {powershell_literal(str(log_path))}
+$runtimeTemp = {powershell_literal(str(runtime_temp))}
+$preflightMarker = {powershell_literal(str(preflight_marker))}
+$statusPath = {powershell_literal(str(status_path))}
+$failedVersionPath = {powershell_literal(str(failed_version_path))}
+$version = {powershell_literal(version)}
+$newProcess = $null
+$preflightProcess = $null
+$preflightPassed = $false
 function Write-UpdateLog($message) {{
     Add-Content -LiteralPath $logPath -Encoding UTF8 -Value "$(Get-Date -Format o) $message"
 }}
+function Start-CrasProcess($path, $arguments = '') {{
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $path
+    $startInfo.WorkingDirectory = Split-Path -Parent $target
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    if ($arguments) {{
+        $startInfo.Arguments = $arguments
+    }}
+    $startInfo.EnvironmentVariables['TEMP'] = $runtimeTemp
+    $startInfo.EnvironmentVariables['TMP'] = $runtimeTemp
+    $startInfo.EnvironmentVariables['TMPDIR'] = $runtimeTemp
+    $startInfo.EnvironmentVariables['CRAS_UPDATE_PREFLIGHT_MARKER'] = $preflightMarker
+    return [System.Diagnostics.Process]::Start($startInfo)
+}}
 try {{
-    Write-UpdateLog "Aguardando o CRAS Desktop encerrar (PID $appProcessId)."
+    [System.IO.Directory]::CreateDirectory($runtimeTemp) | Out-Null
+    $env:TEMP = $runtimeTemp
+    $env:TMP = $runtimeTemp
+    $env:TMPDIR = $runtimeTemp
+    $env:CRAS_UPDATE_PREFLIGHT_MARKER = $preflightMarker
+    if (Test-Path -LiteralPath $staged) {{
+        Remove-Item -LiteralPath $staged -Force
+    }}
+    Write-UpdateLog "Testando o runtime da atualização antes de substituir o aplicativo."
+    Copy-Item -LiteralPath $source -Destination $staged -Force
+    Write-UpdateLog "Executando o teste prévio em $runtimeTemp."
+    $preflightProcess = Start-CrasProcess $staged '--cras-update-preflight'
+    $preflightDeadline = (Get-Date).AddSeconds(30)
+    $preflightReady = $false
+    while ((Get-Date) -lt $preflightDeadline) {{
+        if (Test-Path -LiteralPath $preflightMarker) {{
+            $preflightReady = $true
+            break
+        }}
+        if (-not (Get-Process -Id $preflightProcess.Id -ErrorAction SilentlyContinue)) {{ break }}
+        Start-Sleep -Milliseconds 500
+    }}
+    if (-not $preflightReady) {{
+        if (Get-Process -Id $preflightProcess.Id -ErrorAction SilentlyContinue) {{
+            Stop-Process -Id $preflightProcess.Id -Force -ErrorAction SilentlyContinue
+        }}
+        $failure = "O runtime Python da atualização não iniciou. O aplicativo atual foi mantido."
+        Write-UpdateLog $failure
+        Set-Content -LiteralPath $statusPath -Value "error:$failure" -Encoding utf8
+        Remove-Item -LiteralPath $staged, $source -Force -ErrorAction SilentlyContinue
+        return
+    }}
+    Wait-Process -Id $preflightProcess.Id -Timeout 10 -ErrorAction SilentlyContinue
+    if (Get-Process -Id $preflightProcess.Id -ErrorAction SilentlyContinue) {{
+        Stop-Process -Id $preflightProcess.Id -Force -ErrorAction SilentlyContinue
+        $failure = "O teste do runtime não encerrou corretamente. O aplicativo atual foi mantido."
+        Write-UpdateLog $failure
+        Set-Content -LiteralPath $statusPath -Value "error:$failure" -Encoding utf8
+        Remove-Item -LiteralPath $staged, $source, $preflightMarker -Force -ErrorAction SilentlyContinue
+        return
+    }}
+    $preflightPassed = $true
+    Set-Content -LiteralPath $statusPath -Value 'ready' -Encoding ascii
+    Remove-Item -LiteralPath $preflightMarker -Force -ErrorAction SilentlyContinue
+    Write-UpdateLog "Teste do runtime aprovado. Aguardando o CRAS Desktop encerrar (PID $appProcessId)."
     if (Get-Process -Id $appProcessId -ErrorAction SilentlyContinue) {{
         Wait-Process -Id $appProcessId -Timeout 120
     }}
@@ -259,11 +372,6 @@ try {{
     if (Test-Path -LiteralPath $backup) {{
         Remove-Item -LiteralPath $backup -Force
     }}
-    if (Test-Path -LiteralPath $staged) {{
-        Remove-Item -LiteralPath $staged -Force
-    }}
-    Write-UpdateLog "Preparando o executável atualizado."
-    Copy-Item -LiteralPath $source -Destination $staged -Force
     $replaced = $false
     if (Test-Path -LiteralPath $target) {{
         $lastError = $null
@@ -289,12 +397,40 @@ try {{
         throw "Não foi possível instalar o executável atualizado."
     }}
     Write-UpdateLog "Executável substituído. Abrindo a nova versão."
-    $newProcess = Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru
+    [System.IO.Directory]::CreateDirectory($runtimeTemp) | Out-Null
+    $env:TEMP = $runtimeTemp
+    $env:TMP = $runtimeTemp
+    $env:TMPDIR = $runtimeTemp
+    Write-UpdateLog "Iniciando a nova versão com diretório temporário isolado: $runtimeTemp."
+    $newProcess = Start-CrasProcess $target
     if (-not $newProcess) {{
         throw "O Windows não confirmou a abertura da nova versão."
     }}
-    Write-UpdateLog "Nova versão iniciada (PID $($newProcess.Id))."
+    $deadline = (Get-Date).AddSeconds(30)
+    $ready = $false
+    $lastStartupError = "O servidor local não iniciou dentro do prazo."
+    while ((Get-Date) -lt $deadline) {{
+        try {{
+            $request = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:{PORT}/api/info")
+            $request.Timeout = 1000
+            $response = $request.GetResponse()
+            $ready = $response.StatusCode -eq [System.Net.HttpStatusCode]::OK
+            $response.Close()
+            if ($ready) {{ break }}
+        }} catch {{
+            $lastStartupError = $_.Exception.Message
+        }}
+        if (-not (Get-Process -Id $newProcess.Id -ErrorAction SilentlyContinue)) {{ break }}
+        Start-Sleep -Milliseconds 500
+    }}
+    if (-not $ready) {{
+        throw "A nova versão não iniciou corretamente: $lastStartupError"
+    }}
+    Write-UpdateLog "Nova versão iniciou e respondeu no servidor local (PID $($newProcess.Id))."
     Write-UpdateLog "Atualização concluída."
+    if (Test-Path -LiteralPath $failedVersionPath) {{
+        Remove-Item -LiteralPath $failedVersionPath -Force
+    }}
     try {{
         Remove-Item -LiteralPath $backup, $source -Force
     }} catch {{
@@ -303,16 +439,42 @@ try {{
 }} catch {{
     $failure = $_.Exception.Message
     Write-UpdateLog "Falha na atualização: $failure"
+    if (-not $preflightPassed) {{
+        if ($preflightProcess -and (Get-Process -Id $preflightProcess.Id -ErrorAction SilentlyContinue)) {{
+            Stop-Process -Id $preflightProcess.Id -Force -ErrorAction SilentlyContinue
+        }}
+        Set-Content -LiteralPath $statusPath -Value "error:$failure" -Encoding utf8 -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $staged, $source, $preflightMarker -Force -ErrorAction SilentlyContinue
+        return
+    }}
+    if ($newProcess -and (Get-Process -Id $newProcess.Id -ErrorAction SilentlyContinue)) {{
+        Stop-Process -Id $newProcess.Id -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $newProcess.Id -Timeout 10 -ErrorAction SilentlyContinue
+    }}
     if (Test-Path -LiteralPath $backup) {{
-        if (Test-Path -LiteralPath $target) {{
+        $originalProcess = Get-Process -Id $appProcessId -ErrorAction SilentlyContinue
+        if ((Test-Path -LiteralPath $target) -and ($null -eq $originalProcess)) {{
             Remove-Item -LiteralPath $target -Force
         }}
         Move-Item -LiteralPath $backup -Destination $target -Force
         Write-UpdateLog "A versão anterior foi restaurada."
     }}
+    try {{
+        [System.IO.Directory]::CreateDirectory($runtimeTemp) | Out-Null
+        $env:TEMP = $runtimeTemp
+        $env:TMP = $runtimeTemp
+        $env:TMPDIR = $runtimeTemp
+        Set-Content -LiteralPath $failedVersionPath -Value $version -Encoding ascii
+        if (Test-Path -LiteralPath $target) {{
+            $previousProcess = Start-CrasProcess $target
+            Write-UpdateLog "Versão anterior reaberta (PID $($previousProcess.Id))."
+        }}
+    }} catch {{
+        Write-UpdateLog "Não foi possível reabrir a versão anterior: $($_.Exception.Message)"
+    }}
     Add-Type -AssemblyName System.Windows.Forms
     [System.Windows.Forms.MessageBox]::Show(
-        "A atualização não foi concluída. O CRAS Desktop anterior foi mantido, quando possível.`n`n$failure`n`nRegistro: $logPath",
+        "A atualização não iniciou corretamente. A versão anterior foi restaurada e reaberta, quando possível.`n`n$failure`n`nRegistro: $logPath",
         "CRAS Desktop",
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Error
@@ -334,6 +496,7 @@ try {{
         stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
+    return status_path
 
 
 def check_for_update() -> bool:
@@ -361,9 +524,12 @@ def check_for_update() -> bool:
     try:
         directory = data_path()
         update_path = download_update(release, directory)
-        launch_update_helper(update_path, Path(sys.executable), os.getpid(), directory)
+        status_path = launch_update_helper(
+            update_path, Path(sys.executable), os.getpid(), directory, release["version"]
+        )
+        wait_for_update_preflight(status_path)
         return True
-    except (HTTPError, URLError, OSError, ValueError, UnicodeError) as error:
+    except (HTTPError, URLError, OSError, RuntimeError, ValueError, UnicodeError) as error:
         logging.exception("Não foi possível instalar a atualização.")
         root = tkinter.Tk()
         root.withdraw()
@@ -538,6 +704,335 @@ def validate_snapshot(snapshot: object) -> dict:
         seen_people.add(person["key"])
     validate_technical_e2ee_snapshot(snapshot)
     return snapshot
+
+
+def snapshot_profile_state(snapshot: dict) -> object:
+    settings = snapshot.get("settings")
+    return settings.get(PROFILE_STATE_SETTING) if isinstance(settings, dict) else None
+
+
+def preserve_profile_id_counter(snapshot: dict, *source_snapshots: dict) -> None:
+    profile_state = snapshot_profile_state(snapshot)
+    if not isinstance(profile_state, dict):
+        return
+    counters = []
+    migration_completed = profile_state.get("profileIdMigrationVersion") == PROFILE_ID_MIGRATION_VERSION
+    for source in (snapshot, *source_snapshots):
+        source_state = snapshot_profile_state(source)
+        if not isinstance(source_state, dict):
+            continue
+        migration_completed = migration_completed or (
+            source_state.get("profileIdMigrationVersion") == PROFILE_ID_MIGRATION_VERSION
+        )
+        raw_counter = source_state.get("nextProfileId")
+        if isinstance(raw_counter, bool):
+            continue
+        try:
+            counter = int(raw_counter)
+        except (TypeError, ValueError):
+            continue
+        if counter > 0:
+            counters.append(counter)
+    if counters:
+        profile_state["nextProfileId"] = max(counters)
+    if migration_completed:
+        profile_state["profileIdMigrationVersion"] = PROFILE_ID_MIGRATION_VERSION
+
+
+def reconcile_user_credentials(
+    db: sqlite3.Connection, snapshot: dict, allow_deletions: bool = True
+) -> None:
+    settings = snapshot.get("settings")
+    if not isinstance(settings, dict) or USER_SETTINGS_KEY not in settings:
+        return
+    users = settings.get(USER_SETTINGS_KEY)
+    if not isinstance(users, list):
+        return
+    valid_users = {
+        user["id"]: user
+        for user in users
+        if isinstance(user, dict)
+        and isinstance(user.get("id"), str)
+        and user["id"]
+        and isinstance(user.get("name"), str)
+        and user["name"].strip()
+        and user.get("role") in VALID_USER_ROLES
+    }
+    valid_users[SYSTEM_ADMIN_USER_ID] = valid_users.get(SYSTEM_ADMIN_USER_ID, {})
+    credential_ids = db.execute("SELECT user_id FROM user_credentials").fetchall()
+    for row in credential_ids:
+        if allow_deletions and row[0] not in valid_users:
+            db.execute("DELETE FROM user_credentials WHERE user_id = ?", (row[0],))
+    for user_id, user in valid_users.items():
+        if user:
+            db.execute(
+                "UPDATE user_credentials SET display_name = ?, role = ? WHERE user_id = ?",
+                (user["name"].strip(), user["role"], user_id),
+            )
+
+
+def deduplicate_snapshot_profiles(snapshot: dict) -> bool:
+    settings = snapshot.get("settings")
+    profile_state = settings.get(PROFILE_STATE_SETTING) if isinstance(settings, dict) else None
+    if not isinstance(profile_state, dict):
+        return False
+    migration_needed = profile_state.get("profileIdMigrationVersion") != PROFILE_ID_MIGRATION_VERSION
+    original_profiles = profile_state.get("profiles")
+    if isinstance(original_profiles, dict):
+        profiles = [
+            {**profile, "syncId": profile.get("syncId") or sync_id}
+            for sync_id, profile in original_profiles.items()
+            if isinstance(profile, dict)
+        ]
+    elif isinstance(original_profiles, list):
+        profiles = [profile for profile in original_profiles if isinstance(profile, dict)]
+    else:
+        return False
+    if not profiles:
+        original_profile_state = canonical(profile_state)
+        try:
+            next_profile_id = int(profile_state.get("nextProfileId"))
+        except (TypeError, ValueError):
+            next_profile_id = 1
+        profile_state["profileIdMigrationVersion"] = PROFILE_ID_MIGRATION_VERSION
+        profile_state["nextProfileId"] = (
+            max(next_profile_id, 1) if not migration_needed else 1
+        )
+        return original_profile_state != canonical(profile_state)
+
+    def cpf_key(person: dict) -> str:
+        return re.sub(r"\D", "", str(person.get("cpf") or ""))
+
+    def name_key(person: dict) -> str:
+        return " ".join(str(person.get("nome") or person.get("name") or "").split()).casefold()
+
+    def profile_order(profile: dict) -> tuple:
+        profile_id = str(profile.get("id") or "")
+        try:
+            numeric_id = int(profile_id)
+        except ValueError:
+            numeric_id = 2**63 - 1
+        return numeric_id, str(profile.get("createdAt") or ""), str(profile.get("syncId") or "")
+
+    parents = list(range(len(profiles)))
+
+    def find(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        left_root, right_root = find(left), find(right)
+        if left_root != right_root:
+            parents[max(left_root, right_root)] = min(left_root, right_root)
+
+    profile_indexes_by_cpf: dict[str, set[int]] = {}
+    profile_indexes_by_name: dict[str, dict[str, set[int]]] = {}
+    for index, profile in enumerate(profiles):
+        for member in profile.get("members", []):
+            if not isinstance(member, dict):
+                continue
+            cpf, name = cpf_key(member), name_key(member)
+            if cpf:
+                profile_indexes_by_cpf.setdefault(cpf, set()).add(index)
+            if name:
+                group = profile_indexes_by_name.setdefault(
+                    name, {"cpfs": set(), "with_cpf": set(), "without_cpf": set()}
+                )
+                group["with_cpf" if cpf else "without_cpf"].add(index)
+                if cpf:
+                    group["cpfs"].add(cpf)
+
+    for indexes in profile_indexes_by_cpf.values():
+        ordered_indexes = sorted(indexes)
+        for index in ordered_indexes[1:]:
+            union(ordered_indexes[0], index)
+    for group in profile_indexes_by_name.values():
+        if len(group["cpfs"]) == 1:
+            indexes = group["with_cpf"] | group["without_cpf"]
+        else:
+            indexes = group["without_cpf"]
+        ordered_indexes = sorted(indexes)
+        for index in ordered_indexes[1:]:
+            union(ordered_indexes[0], index)
+
+    grouped_profiles: dict[int, list[dict]] = {}
+    for index, profile in enumerate(profiles):
+        grouped_profiles.setdefault(find(index), []).append(profile)
+
+    old_id_roots: dict[str, set[int]] = {}
+    old_sync_roots: dict[str, int] = {}
+    for index, profile in enumerate(profiles):
+        root = find(index)
+        if profile.get("id"):
+            old_id_roots.setdefault(str(profile["id"]), set()).add(root)
+        if profile.get("syncId"):
+            old_sync_roots[str(profile["syncId"])] = root
+
+    merged_profiles: list[dict] = []
+    root_to_profile: dict[int, dict] = {}
+    for root, group in grouped_profiles.items():
+        ordered_profiles = sorted(group, key=profile_order)
+        canonical_profile = ordered_profiles[0]
+        name_cpfs: dict[str, set[str]] = {}
+        for profile in group:
+            for member in profile.get("members", []):
+                if isinstance(member, dict) and cpf_key(member) and name_key(member):
+                    name_cpfs.setdefault(name_key(member), set()).add(cpf_key(member))
+        members_by_identity: dict[str, dict] = {}
+        for profile in ordered_profiles:
+            for member in profile.get("members", []):
+                if not isinstance(member, dict):
+                    continue
+                cpf, name = cpf_key(member), name_key(member)
+                if cpf:
+                    identity = f"cpf:{cpf}"
+                elif name and len(name_cpfs.get(name, set())) == 1:
+                    identity = f"cpf:{next(iter(name_cpfs[name]))}"
+                else:
+                    identity = f"name:{name or member.get('id', '')}"
+                existing = members_by_identity.get(identity)
+                if existing is None:
+                    members_by_identity[identity] = dict(member)
+                else:
+                    for key, value in member.items():
+                        if existing.get(key) in (None, "") and value not in (None, ""):
+                            existing[key] = value
+        members = list(members_by_identity.values())
+        responsible_id = canonical_profile.get("responsibleMemberId")
+        if not any(member.get("id") == responsible_id for member in members):
+            responsible_id = members[0].get("id", "") if members else ""
+        merged_profile = {
+            **canonical_profile,
+            "members": members,
+            "responsibleMemberId": responsible_id,
+        }
+        created_at_values = [str(profile.get("createdAt") or "") for profile in ordered_profiles]
+        created_at_values = [value for value in created_at_values if value]
+        if created_at_values:
+            merged_profile["createdAt"] = min(created_at_values)
+        merged_profile["lastReminderAt"] = max(
+            (str(profile.get("lastReminderAt") or "") for profile in ordered_profiles),
+            default="",
+        )
+        merged_profiles.append(merged_profile)
+        root_to_profile[root] = merged_profile
+
+    merged_profiles.sort(key=profile_order)
+    used_profile_ids: set[str] = set()
+    existing_next_id = profile_state.get("nextProfileId")
+    try:
+        next_profile_id = int(existing_next_id)
+    except (TypeError, ValueError):
+        next_profile_id = 1
+    highest_existing_id = max(
+        (profile_order(profile)[0] for profile in merged_profiles if profile_order(profile)[0] != 2**63 - 1),
+        default=0,
+    )
+    if migration_needed:
+        for index, profile in enumerate(merged_profiles, start=1):
+            profile["id"] = str(index)
+            used_profile_ids.add(str(index))
+        next_profile_id = len(merged_profiles) + 1
+    else:
+        next_profile_id = max(next_profile_id, highest_existing_id + 1, 1)
+        for profile in merged_profiles:
+            profile_id = str(profile.get("id") or "")
+            try:
+                numeric_id = int(profile_id)
+            except ValueError:
+                numeric_id = 0
+            if numeric_id > 0 and str(numeric_id) == profile_id and profile_id not in used_profile_ids:
+                used_profile_ids.add(profile_id)
+                continue
+            while str(next_profile_id) in used_profile_ids:
+                next_profile_id += 1
+            profile["id"] = str(next_profile_id)
+            used_profile_ids.add(profile["id"])
+            next_profile_id += 1
+
+    profile_by_old_id: dict[str, dict] = {}
+    for old_id, roots in old_id_roots.items():
+        root = min(roots, key=lambda item: profile_order(root_to_profile[item]))
+        profile_by_old_id[old_id] = root_to_profile[root]
+    profile_by_old_sync = {
+        sync_id: root_to_profile[root] for sync_id, root in old_sync_roots.items()
+    }
+    original_appointments = canonical(snapshot.get("appointments", []))
+    for record in snapshot.get("appointments", []):
+        if not isinstance(record, dict):
+            continue
+        profile = profile_by_old_sync.get(str(record.get("profileKey") or ""))
+        if profile is None:
+            profile = profile_by_old_id.get(str(record.get("profileId") or ""))
+        if profile is not None:
+            record["profileId"] = str(profile["id"])
+            if profile.get("syncId"):
+                record["profileKey"] = str(profile["syncId"])
+
+    source_ghosts = profile_state.get("ghosts", [])
+    ghosts = list(source_ghosts.values()) if isinstance(source_ghosts, dict) else source_ghosts
+    if not isinstance(ghosts, list):
+        ghosts = []
+    active_cpfs = {
+        cpf_key(member)
+        for profile in merged_profiles for member in profile["members"]
+        if cpf_key(member)
+    }
+    active_names: dict[str, set[str]] = {}
+    for profile in merged_profiles:
+        for member in profile["members"]:
+            name, cpf = name_key(member), cpf_key(member)
+            if name:
+                active_names.setdefault(name, set()).add(cpf)
+    unique_ghosts: dict[str, dict] = {}
+    for ghost in ghosts:
+        if not isinstance(ghost, dict):
+            continue
+        former_profile = profile_by_old_id.get(str(ghost.get("formerProfileId") or ""))
+        if migration_needed and former_profile:
+            ghost = {**ghost, "formerProfileId": str(former_profile["id"])}
+        cpf, name = cpf_key(ghost), name_key(ghost)
+        if cpf and cpf in active_cpfs:
+            continue
+        if not cpf and name and len(active_names.get(name, set())) == 1:
+            continue
+        identity = f"cpf:{cpf}" if cpf else f"name:{name or ghost.get('id', '')}"
+        unique_ghosts.setdefault(identity, ghost)
+
+    if isinstance(original_profiles, dict):
+        new_profiles = {
+            str(profile["syncId"]): profile for profile in merged_profiles if profile.get("syncId")
+        }
+    else:
+        new_profiles = merged_profiles
+    if isinstance(source_ghosts, dict):
+        new_ghosts = {
+            str(ghost.get("id")): ghost
+            for ghost in unique_ghosts.values() if ghost.get("id")
+        }
+    else:
+        new_ghosts = list(unique_ghosts.values())
+    highest_known_id = max(
+        [
+            *(int(profile["id"]) for profile in merged_profiles if str(profile["id"]).isdigit()),
+        ],
+        default=0,
+    )
+    if not migration_needed:
+        next_profile_id = max(next_profile_id, highest_known_id + 1)
+    else:
+        next_profile_id = max(len(merged_profiles) + 1, highest_known_id + 1)
+    original_profile_state = canonical(profile_state)
+    profile_state["profiles"] = new_profiles
+    profile_state["ghosts"] = new_ghosts
+    profile_state["profileIdMigrationVersion"] = PROFILE_ID_MIGRATION_VERSION
+    profile_state["nextProfileId"] = next_profile_id
+    return (
+        original_profile_state != canonical(profile_state)
+        or original_appointments != canonical(snapshot.get("appointments", []))
+    )
 
 
 def machine_export_value(value: object) -> object:
@@ -987,6 +1482,27 @@ class PeerStore:
                     "DELETE FROM metadata WHERE key IN "
                     "('pairing_key', 'peer_directory', 'manual_addresses')"
                 )
+        with closing(self.connect()) as db:
+            with db:
+                row = db.execute(
+                    "SELECT payload FROM current_snapshot WHERE id = 1"
+                ).fetchone()
+                if row:
+                    snapshot = validate_snapshot(json.loads(row[0]))
+                    if deduplicate_snapshot_profiles(snapshot):
+                        db.execute(
+                            "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
+                            (canonical(validate_snapshot(snapshot)),),
+                        )
+                for peer_id, peer_payload in db.execute(
+                    "SELECT peer_id, payload FROM peer_bases"
+                ).fetchall():
+                    peer_snapshot = validate_snapshot(json.loads(peer_payload))
+                    if deduplicate_snapshot_profiles(peer_snapshot):
+                        db.execute(
+                            "UPDATE peer_bases SET payload = ? WHERE peer_id = ?",
+                            (canonical(validate_snapshot(peer_snapshot)), peer_id),
+                        )
 # OTIMIZAÇÃO 2: Configuração do SQLite para não travar a escrita em disco
     def connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=15)
@@ -1246,13 +1762,16 @@ class PeerStore:
                 snapshot_row = db.execute(
                     "SELECT payload FROM current_snapshot WHERE id = 1"
                 ).fetchone()
-                snapshot_users = (
-                    json.loads(snapshot_row[0])
-                    .get("settings", {})
-                    .get("cras-ouro-preto-usuarios-v1", [])
-                    if snapshot_row
-                    else []
+                snapshot_settings = (
+                    json.loads(snapshot_row[0]).get("settings", {})
+                    if snapshot_row else {}
                 )
+                user_registry_present = (
+                    isinstance(snapshot_settings, dict) and USER_SETTINGS_KEY in snapshot_settings
+                )
+                snapshot_users = snapshot_settings.get(USER_SETTINGS_KEY, [])
+                if user_registry_present and not isinstance(snapshot_users, list):
+                    raise ValueError("A lista de usuários do servidor está inválida.")
                 if not isinstance(snapshot_users, list):
                     snapshot_users = []
                 central_user = next(
@@ -1262,6 +1781,8 @@ class PeerStore:
                     ),
                     None,
                 )
+                if user_registry_present and not central_user:
+                    raise ValueError("Este usuário foi removido da lista do servidor central.")
                 if central_user:
                     display_name = central_user.get("name", display_name)
                     role = central_user.get("role", role)
@@ -1931,6 +2452,10 @@ class PeerStore:
                 self.ensure_people_snapshot(
                     db, valid_snapshot, bool(central_row and central_row[0] == "true")
                 )
+                preserve_profile_id_counter(valid_snapshot, current_snapshot)
+                if snapshot_profile_state(current_snapshot) != snapshot_profile_state(valid_snapshot):
+                    deduplicate_snapshot_profiles(valid_snapshot)
+                reconcile_user_credentials(db, valid_snapshot, actor_role == "admin")
                 db.execute(
                     "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
                     (canonical(valid_snapshot),),
@@ -1970,6 +2495,16 @@ class PeerStore:
             with db:
                 row = db.execute("SELECT payload, revision FROM current_snapshot WHERE id = 1").fetchone()
                 current_snapshot = validate_snapshot(json.loads(row[0])) if row else dict(EMPTY_SNAPSHOT)
+                peer_base_row = db.execute(
+                    "SELECT payload FROM peer_bases WHERE peer_id = ?", (peer_id,)
+                ).fetchone()
+                stored_peer_base = (
+                    validate_snapshot(json.loads(peer_base_row[0]))
+                    if peer_base_row else dict(EMPTY_SNAPSHOT)
+                )
+                preserve_profile_id_counter(valid_peer_base, stored_peer_base)
+                if snapshot_profile_state(stored_peer_base) != snapshot_profile_state(valid_peer_base):
+                    deduplicate_snapshot_profiles(valid_peer_base)
                 current_e2ee = technical_e2ee_enabled(current_snapshot)
                 preserve_technical_e2ee_setting(
                     current_snapshot, valid_snapshot, actor_role, "computador"
@@ -1992,6 +2527,10 @@ class PeerStore:
                 self.ensure_people_snapshot(
                     db, valid_snapshot, bool(central_row and central_row[0] == "true")
                 )
+                preserve_profile_id_counter(valid_snapshot, current_snapshot, valid_peer_base)
+                if snapshot_profile_state(current_snapshot) != snapshot_profile_state(valid_snapshot):
+                    deduplicate_snapshot_profiles(valid_snapshot)
+                reconcile_user_credentials(db, valid_snapshot, actor_role == "admin")
                 payload = canonical(valid_snapshot)
                 db.execute(
                     "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
@@ -2141,23 +2680,14 @@ class PeerStore:
                 self.ensure_people_snapshot(
                     db, merged, bool(central_row and central_row[0] == "true")
                 )
-                central_users = merged["settings"].get("cras-ouro-preto-usuarios-v1", [])
-                if isinstance(central_users, list):
-                    profiles = {
-                        user["id"]: (user["name"], user["role"])
-                        for user in central_users
-                        if isinstance(user, dict)
-                        and isinstance(user.get("id"), str)
-                        and isinstance(user.get("name"), str)
-                        and isinstance(user.get("role"), str)
-                        and user.get("role") in VALID_USER_ROLES
-                    }
-                    for user_id, (display_name, role) in profiles.items():
-                        db.execute(
-                            "UPDATE user_credentials SET display_name = ?, role = ? WHERE user_id = ?",
-                            (display_name, role, user_id),
-                        )
+                preserve_profile_id_counter(merged, local, remote, base)
+                if (
+                    snapshot_profile_state(merged) != snapshot_profile_state(local)
+                    or snapshot_profile_state(merged) != snapshot_profile_state(remote)
+                ):
+                    deduplicate_snapshot_profiles(merged)
                 validate_snapshot(merged)
+                reconcile_user_credentials(db, merged)
                 payload = canonical(merged)
                 db.execute(
                     "UPDATE current_snapshot SET payload = ?, revision = revision + 1 WHERE id = 1",
@@ -2258,6 +2788,11 @@ class PeerStore:
             if left is MISSING or right is MISSING:
                 return left is right
             return canonical(left) == canonical(right)
+        if collection == "settings" and path.startswith(f"{USER_SETTINGS_KEY}.") and base is not MISSING:
+            if local is MISSING and remote is not MISSING:
+                return MISSING if local_role == "admin" else remote
+            if remote is MISSING:
+                return MISSING
         if equal(local, remote):
             return remote
         if equal(local, base):
@@ -3591,9 +4126,14 @@ class CRASRequestHandler(BaseHTTPRequestHandler):
                     return
                 directory = data_path()
                 update_path = download_update(release, directory)
-                launch_update_helper(update_path, Path(sys.executable), os.getpid(), directory)
+                status_path = launch_update_helper(
+                    update_path, Path(sys.executable), os.getpid(), directory, release["version"]
+                )
+                wait_for_update_preflight(status_path)
                 self.send_json(200, {"success": True, "message": "Atualização baixada. O aplicativo será reiniciado em instantes..."}, self.headers.get("Origin"))
                 threading.Timer(1.5, lambda: os._exit(0)).start()
+            except RuntimeError as error:
+                self.send_json(503, {"error": str(error)}, self.headers.get("Origin"))
             except Exception as error:
                 logging.exception("Falha ao aplicar atualização solicitada pela interface.")
                 self.send_json(500, {"error": str(error)}, self.headers.get("Origin"))
@@ -3931,8 +4471,10 @@ def main() -> None:
                 f"Detalhe: {error}"
             )
     try:
+        webview.settings["ALLOW_DOWNLOADS"] = True
+        
         webview.create_window(
-            "Atendimento | CRAS Ouro Preto",
+            "Atendimento | CRAS",
             f"http://127.0.0.1:{PORT}/",
             width=1360,
             height=900,
@@ -3954,4 +4496,10 @@ def main() -> None:
             mobile_server.server_close()
         central_advertiser.close()
 if __name__ == "__main__":
-    main()
+    if "--cras-update-preflight" in sys.argv:
+        marker = os.environ.get("CRAS_UPDATE_PREFLIGHT_MARKER")
+        if not marker:
+            raise RuntimeError("O marcador de teste da atualização não foi configurado.")
+        Path(marker).write_text("ready", encoding="ascii")
+    else:
+        main()
